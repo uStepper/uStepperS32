@@ -19,7 +19,7 @@
 // Flash storage: last 2KB of sector 5 on STM32F401CCU6 (256KB flash, sectors 0-5)
 #define CALIBRATION_FLASH_BASE 0x0803F800
 
-#define CALIBRATION_MAGIC 0xCA1C
+#define CALIBRATION_MAGIC 0xCA1D
 
 typedef struct __attribute__((packed)) {
 	uint16_t magic;          // CALIBRATION_MAGIC if valid

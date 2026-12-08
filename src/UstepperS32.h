@@ -430,7 +430,7 @@ class UstepperS32
 
 	/** Continuous Coulomb-friction compensation while the shaft is stationary
 	 *  (percent of rated torque; 0 = off). Helps the spring return to zero. */
-	void setFrictionComp(float percent);
+	void setFrictionComp(float percent, uint16_t milliseconds = 2);
 
 	/** Run the cogging calibration routine (motor must be unloaded). */
 	bool calibrateCogging(void);
@@ -441,6 +441,15 @@ class UstepperS32
 	/** Set the motor rated torque (N.m) and rated current (A) used for the % mapping. */
 	void setRatedTorqueCurrent(float ratedTorqueNm, float ratedCurrentA);
 
+	/** Set the motor: rated torque (N.m), rated current (A) and optionally full steps/rev. */
+	void setMotorParameters(float ratedTorqueNm, float ratedCurrentA, uint16_t fullSteps = 0);
+
+	/** Select the position-response preset (1 = soft ... 5 = stiff). */
+	void setResponse(uint8_t level);
+
+	/** Change the number of full steps per revolution (e.g. 200 or 400). */
+	void setFullSteps(uint16_t fullSteps);
+
 	float getTorque(void);
 	float getLoadAngleDeg(void);
 	float getCurrentA(void);
@@ -449,6 +458,8 @@ class UstepperS32
 	int16_t getMSCURACT_A(void);
 	int16_t getMSCURACT_B(void);
 	uint16_t getMSCNT(void);
+	bool isTorqueReady(void) const { return torqueReady; }
+	uint8_t getTorqueFault(void) const { return torqueReady ? torque.getFault() : torqueFault; }
 
 	// ========== Encoder linearization calibration ==========
 	bool calibrateEncoder(uint8_t current = 30);
@@ -488,6 +499,7 @@ class UstepperS32
 	/** Encoder linearization table. */
 	EncoderCalibration encoderCalibration;
 	bool torqueReady = false;
+	uint8_t torqueFault = 0;
 
 	float rpmToVelocity;
 	float angleToStep;

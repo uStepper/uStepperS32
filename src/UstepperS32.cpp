@@ -100,9 +100,18 @@ void UstepperS32::setup(uint8_t mode,
 		this->setHoldCurrent(40.0);
 	}
 
-	// Load encoder linearization (if calibrated) and attach it before homing.
-	encoderCalibration.loadFromFlash();
-	encoder.setCalibration(&encoderCalibration);
+	// Torque mode uses the raw encoder. The linearization table is optional
+	// and a poor calibration can create position jumps that destabilize the
+	// fast servo loop, so it is only applied in the normal/drop-in modes.
+	if (mode == TORQUE)
+	{
+		encoder.setCalibration(nullptr);
+	}
+	else
+	{
+		encoderCalibration.loadFromFlash();
+		encoder.setCalibration(&encoderCalibration);
+	}
 
 	if (setHome == true)
 	{
@@ -126,10 +135,19 @@ void UstepperS32::setup(uint8_t mode,
 		this->torque.setMaxVelAcc(
 			this->maxVelocityFPS * 360.0f / (float)this->fullSteps,
 			this->maxAccelerationFPS2 * 360.0f / (float)this->fullSteps);
-		this->torque.calibrateElectricalOffset();
+		if (!this->torque.calibrateElectricalOffset())
+		{
+			// Refuse torque mode rather than drive with an unverified
+			// commutation offset. The timer stays paused and the driver is off.
+			this->torque.stop();
+			this->torqueReady = false;
+			this->torqueFault = 1;
+			return;
+		}
 		mainTimerSetFrequency((uint32_t)TORQUE_FAST_HZ);
 		this->torque.start();
 		this->torqueReady = true;
+		this->torqueFault = 0;
 		mainTimerStart();
 		return;
 	}
@@ -655,10 +673,10 @@ void UstepperS32::setStictionKick(float percent, uint16_t milliseconds)
 		this->torque.setStictionKick(percent, milliseconds);
 }
 
-void UstepperS32::setFrictionComp(float percent)
+void UstepperS32::setFrictionComp(float percent, uint16_t milliseconds)
 {
 	if (this->torqueReady)
-		this->torque.setFrictionComp(percent);
+		this->torque.setFrictionComp(percent, milliseconds);
 }
 
 
@@ -679,6 +697,40 @@ void UstepperS32::setRatedTorqueCurrent(float ratedTorqueNm, float ratedCurrentA
 {
 	if (this->torqueReady)
 		this->torque.setRated(ratedTorqueNm, ratedCurrentA);
+}
+
+void UstepperS32::setMotorParameters(float ratedTorqueNm, float ratedCurrentA, uint16_t fullSteps)
+{
+	if (fullSteps > 0)
+		this->setFullSteps(fullSteps);
+	this->torque.setRated(ratedTorqueNm, ratedCurrentA);
+}
+
+void UstepperS32::setResponse(uint8_t level)
+{
+	this->torque.setResponse(level);
+}
+
+void UstepperS32::setFullSteps(uint16_t fullSteps)
+{
+	if (fullSteps == 0)
+		return;
+
+	this->fullSteps = fullSteps;
+	this->angleToStep = (float)this->fullSteps * (float)this->microSteps / 360.0;
+	this->rpmToVelocity = (float)(279620.267 * fullSteps * microSteps) / (DRIVERCLOCKFREQ);
+	this->stepsPerSecondToRPM = 60.0 / ((float)this->microSteps * (float)this->fullSteps);
+	this->RPMToStepsPerSecond = ((float)this->microSteps * (float)this->fullSteps) / 60.0;
+	if (this->stepTime > 0.0f)
+	{
+		this->rpmToVel = ((float)this->fullSteps * (float)this->microSteps) / (60.0 / this->stepTime);
+		this->velToRpm = 1.0 / this->rpmToVel;
+	}
+	if (this->torqueReady)
+	{
+		this->torque.setMaxVelAcc(this->maxVelocityFPS * 360.0f / (float)this->fullSteps,
+								  this->maxAccelerationFPS2 * 360.0f / (float)this->fullSteps);
+	}
 }
 
 float UstepperS32::getTorque(void)

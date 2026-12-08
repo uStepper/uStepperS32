@@ -3,7 +3,14 @@
 
 #if defined(ARDUINO_ARCH_STM32)
 #include <stm32f4xx.h>
+extern "C" {
+extern uint32_t _sidata;
+extern uint32_t _sdata;
+extern uint32_t _edata;
+}
 #endif
+
+#define CALIBRATION_SECTOR_START 0x08020000UL
 
 // STM32F4 Flash register definitions (direct register access, avoids HAL dependency)
 #define FLASH_BASE_ADDR 0x40023C00UL
@@ -119,6 +126,14 @@ bool EncoderCalibration::loadFromFlash(void)
 
 bool EncoderCalibration::saveToFlash(void)
 {
+#if defined(ARDUINO_ARCH_STM32)
+	// Sector 5 is 128 KB at 0x08020000. Erasing it would destroy the running
+	// application if the image grew into it, so refuse to save in that case.
+	uint32_t flashEnd = (uint32_t)&_sidata + ((uint32_t)&_edata - (uint32_t)&_sdata);
+	if (flashEnd > (CALIBRATION_SECTOR_START - 4096UL))
+		return false;
+#endif
+
 	if (!flash_unlock())
 		return false;
 
@@ -192,14 +207,20 @@ void EncoderCalibration::finalizeCalibration(void)
 
 uint16_t EncoderCalibration::computeChecksum(void)
 {
-	uint16_t sum = 0;
-	sum += data.magic;
-	sum += data.tableSize;
-	for (uint16_t i = 0; i < CALIBRATION_TABLE_SIZE; i++)
+	// CRC-16-CCITT over the record excluding the checksum field.
+	const uint8_t *p = (const uint8_t *)&data;
+	uint32_t len = sizeof(CalibrationData_t) - sizeof(data.checksum);
+	uint16_t crc = 0xFFFF;
+	for (uint32_t i = 0; i < len; i++)
 	{
-		sum += (uint16_t)data.correction[i];
+		crc ^= (uint16_t)p[i] << 8;
+		for (uint8_t b = 0; b < 8; b++)
+		{
+			crc = (crc & 0x8000) ? (uint16_t)((crc << 1) ^ 0x1021)
+								 : (uint16_t)(crc << 1);
+		}
 	}
-	return sum;
+	return crc;
 }
 
 int32_t EncoderCalibration::linearize(uint16_t rawAngle)

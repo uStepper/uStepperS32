@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Minimal host test helper for examples/torqueControlTest (uStepper S32).
+"""Minimal host test helper for tools/torqueControlTest (uStepper S32).
 
 Usage:
   python tools/torque_serial.py status

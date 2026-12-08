@@ -7,19 +7,19 @@
  * available as a feed-forward term.
  *
  * Serial commands (115200 baud, newline):
- *   c             calibrate cogging (unloaded, ~60 s)
- *   o<0|1>        enable/disable compensation
- *   w<scale>      compensation sign/scale (w1 or w-1)
- *   g             table summary
- *   p<deg>        position reference (for a slow manual/visual check)
- *   v<fullsteps/s> max velocity for position moves (e.g. v10 = ~18 deg/s)
- *   l<pct>        compliance torque limit
- *   s             status
- *   h             help
+ *   c        calibrate cogging (shaft unloaded, ~60 s)
+ *   o<0|1>   enable/disable compensation
+ *   w<scale> compensation sign/scale (w1 or w-1)
+ *   m<steps>,<torqueNm>,<currentA>  motor (default 200,0.42,1.7)
+ *   r<1..5>  response preset (1 soft ... 5 stiff; default 3)
+ *   g        table summary
+ *   s        status
+ *   h        help
  *
- * After calibration, enable compensation with `o1`, then slowly turn the
- * shaft by hand (or command a slow position move) and compare `o0` / `o1`.
- * If `o1` feels worse, try `w-1`.
+ * After calibration, enable compensation with `o1`, then turn the shaft by
+ * hand and compare `o0` / `o1`. If `o1` feels worse, try `w-1`.
+ * Torque mode uses the raw encoder; the table is an optional feed-forward and
+ * is not stored in flash.
  */
 
 #include <UstepperS32.h>
@@ -57,8 +57,9 @@ static void printTable()
 
 static void help()
 {
-	Serial.println(F("Commands: c calibrate (unloaded) | o<0|1> comp | w<scale> sign | g table"));
-	Serial.println(F("          p<deg> position | v<fullsteps/s> velocity | l<pct> compliance | s status | h help"));
+	Serial.println(F("Commands: c calibrate (unloaded) | o<0|1> compensation | w<scale> sign | g table | s status | h help"));
+	Serial.println(F("          m<steps>,<torqueNm>,<currentA> motor | r<1..5> response (1 soft .. 5 stiff)"));
+	Serial.println(F("After calibration, turn the shaft by hand and compare o0/o1."));
 }
 
 static void handle(char *s)
@@ -82,17 +83,36 @@ static void handle(char *s)
 	case 'w':
 		stepper.torque.setCoggingScale(atof(s));
 		break;
+	case 'm':
+	{
+		char *p1 = strchr(s, ',');
+		char *p2 = p1 ? strchr(p1 + 1, ',') : nullptr;
+		if (p1 && p2)
+		{
+			uint16_t steps = (uint16_t)atoi(s);
+			float ratedTorque = atof(p1 + 1);
+			float ratedCurrent = atof(p2 + 1);
+			stepper.setMotorParameters(ratedTorque, ratedCurrent, steps);
+			Serial.print(F("motor set: ")); Serial.print(steps);
+			Serial.print(F(" steps, ")); Serial.print(ratedTorque);
+			Serial.print(F(" N.m, ")); Serial.print(ratedCurrent);
+			Serial.println(F(" A"));
+		}
+		break;
+	}
+	case 'r':
+	{
+		uint8_t level = (uint8_t)atoi(s);
+		if (level < 1)
+			level = 1;
+		if (level > 5)
+			level = 5;
+		stepper.setResponse(level);
+		Serial.print(F("response preset ")); Serial.println(level);
+		break;
+	}
 	case 'g':
 		printTable();
-		break;
-	case 'p':
-		stepper.setPosition(atof(s));
-		break;
-	case 'v':
-		stepper.setMaxVelocity(atof(s));
-		break;
-	case 'l':
-		stepper.setComplianceTorque(atof(s));
 		break;
 	case 's':
 		printStatus();
@@ -114,12 +134,19 @@ void setup()
 
 	Serial.println(F("uStepper S32 cogging example"));
 	stepper.setup(TORQUE, 200);
-	stepper.setRatedTorqueCurrent(0.42f, 1.7f);
+	if (!stepper.isTorqueReady())
+	{
+		Serial.println(F("TORQUE calibration failed: keep the shaft free and stationary, then reset."));
+		return;
+	}
+	stepper.setMotorParameters(0.42f, 1.7f, 200);
 	stepper.setTorqueLimit(100.0f);
-	stepper.setComplianceTorque(20.0f);
-	stepper.setMinCurrent(20.0f);
-	stepper.setPositionGains(5.0f, 0.2f, 0.0f);
-	stepper.setPosition(0.0f);
+	stepper.setComplianceTorque(100.0f);
+	stepper.setMinCurrent(15.0f);
+	stepper.setResponse(3);
+	stepper.setMaxVelocity(40.0f);
+	stepper.setMaxAcceleration(300.0f);
+	stepper.setTorque(0.0f);
 	stepper.zeroPosition();
 	help();
 }

@@ -29,6 +29,8 @@ STEP/DIR microsteps; torque is set by current magnitude and load angle.
 
 ```cpp
 stepper.setup(TORQUE, 200);
+stepper.setMotorParameters(0.42f, 1.7f, 200); // N.m, A, full steps/rev
+stepper.setResponse(3);                     // 1 soft .. 5 stiff
 stepper.setRatedTorqueCurrent(0.42f, 1.7f); // N.m, A (100% torque)
 stepper.setTorque(percent);                 // -100..+100 % of rated torque, 0 = free
 stepper.setTorqueLimit(percent);            // safety clamp
@@ -47,6 +49,35 @@ stepper.calibrateEncoder(30);               // run in NORMAL mode only (separate
 `moveAngle()`, `moveToAngle()` and `moveSteps()` are routed through the torque
 controller in `TORQUE` mode. `getMotorState()` uses a 1 degree position window.
 
+## Motor and response presets
+
+`setMotorParameters(ratedTorqueNm, ratedCurrentA, fullSteps)` makes the same
+code work for other motors:
+
+- `ratedTorqueNm` / `ratedCurrentA` scale the `-100..+100 %` torque command
+  (100 % = this motor's rated torque).
+- The driver current is set from `ratedCurrentA` (uStepper S32 full scale
+  2.5 A), so a 1.0 A motor gets IRUN 12 instead of 21.
+- `fullSteps` is 200 for 1.8 deg motors and 400 for 0.9 deg motors. Changing it
+  after `setup()` also updates the electrical angle, step conversions and the
+  position-loop velocity limits.
+
+`setResponse(level)` picks a gain preset (percent of rated torque):
+
+| level | Kp %/deg | Ki %/(deg*s) | feel |
+|---|---|---|---|
+| 1 | 8 | 0.5 | soft; use a lower `l` for a softer hold |
+| 2 | 9 | 0.5 | |
+| 3 | 10 | 0.5 | default for the shop NEMA17 |
+| 4 | 12 | 0.6 | stiffer, faster return |
+| 5 | 14 | 0.7 | stiffest; watch for overshoot on low-inertia loads |
+
+Kd stays off in the presets. A stronger motor produces more torque for the same
+percentage, so try a *lower* level; a heavier rotor may want a higher level.
+Exact gains remain available with `setPositionGains(kp, kd, ki)` for advanced
+use (the `tools/torqueControlTest` harness exposes them as `k`).
+
+
 ## Spring/damper behavior
 
 Compliant position mode is already a spring/damper:
@@ -59,48 +90,55 @@ clamped to the compliance torque limit. `Kp` is the spring stiffness, `Kd` the
 damping, and `Ki` removes the friction deadband so the shaft returns to the
 reference instead of stopping where `Kp*error` equals friction.
 
-Recommended starting point for the 0.42 N.m motor (unloaded/lightly loaded):
+Recommended default for the 0.42 N.m motor (unloaded/lightly loaded):
 
 ```
-l30                 # compliance limit 30 % = 0.126 N.m
-k5,0.3,0.5          # Kp=5 %/deg, Kd=0.3 %/(deg/s), Ki=0.5
-j40,100             # stiction-break kick (must be above the compliance limit)
+l100                # maximum restoring torque (lower for a softer hold)
+g3                  # response preset 3: Kp=10 %/deg, Kd off, Ki=0.5 (10 % cap)
 p0
 ```
 
-- Linear spring range: `error < limit/Kp` (with the values above, about 6 deg);
-  beyond that the spring saturates at the compliance limit and yields.
-- If it stops short or returns slowly: increase `l` to 40, `ki` to 1.0, or the
-  kick to 50. If it overshoots/oscillates: increase `kd` (0.3 -> 0.5) or reduce
-  `ki`.
-- Pure spring/damper without integral: `k5,0.3,0`. With friction it may stop
-  slightly short; the kick handles larger displacements.
-- The stiction kick only fires when the position loop is saturated at the
-  compliance limit and the shaft is stationary. For small displacements the
-  integral term does the return.
-- If the compliance limit is below breakaway, no PID tuning can return it; the
-  spring is simply weaker than friction. Raise the limit or use the kick.
-- **Stuck points:** the detent/breakaway torque varies with shaft angle, so a
-  spring that returns at most angles can still stick at the worst detents. A
-  continuous friction compensation (`f35`, i.e. 35 % of rated torque) applies
-  torque in the error direction whenever the shaft is stationary, so it can
-  break free and return. It can exceed the compliance limit but is capped by the
-  safety torque limit. Start with `f25`; if it sticks at the worst detents, raise
-  to `f35`-`f40`. If it jitters near the reference, reduce `f` or increase the
-  deadband. The pulse kick (`j`) is an alternative and is ignored while `f` is
-  active.
-- Example: `l30, k5,0.3,0.5, f35` is the current compliantPosition default:
-  a 30 % spring/damper with 35 % friction compensation.
+- `l` is a **cap**, not a constant torque. The spring torque is `Kp * error`;
+  with `Kp=10`, a 5 deg push gives 50 % and a 10 deg push gives 100 %. This is
+  why a small push can still stick at a high detent even with `l100`: the
+  spring is only applying `Kp*error`, not the full limit.
+- Linear range: `error < l/Kp` (with `l100/Kp10`, about 10 deg); beyond that the
+  spring saturates at `l` and yields.
+- `Kd` is off by default: the 0.011 deg encoder and low rotor inertia made a
+  derivative term noisy and oscillatory. The motor's friction/detents provide
+  the damping. Advanced users can set a small `kd` (e.g. 0.5) if needed.
+- If a small push still sticks: push a little further (more error gives more
+  torque), raise the internal stiffness, or use the advanced short friction
+  pulse/kick (`f`/`j`) with a short duration. Raising `l` alone only helps
+  beyond `l/Kp` error.
+- The user-facing example keeps the main commands `p`, `l`, `z`, `t0`, `s`,
+  `h`, plus `m<steps>,<torqueNm>,<currentA>` for the motor and `g<1..5>` for
+  the response preset. An advanced `k<kp>,<ki>` sets exact gains (Kd off).
+- **Stuck points** vary with shaft angle because the detent torque varies. A
+  spring that returns at most angles can still stick at the worst detents.
+  The advanced friction pulse (`f`) is off by default because continuous high
+  torque caused run-off on this low-inertia motor; use it only with a short
+  duration (e.g. `f15,2`) and the fast-velocity cutoff.
+- **Automatic stall pulse:** when the position loop is saturated at the
+  compliance limit and the shaft is stationary with a position error, the
+  controller applies a 50 % torque pulse for 20 ms in the error direction,
+  repeated after about 200 ms. This is the same perturbation as a short direct
+  torque pulse and breaks the worst detents, including the points that used to
+  sit at 100 % torque without moving.
+- The electrical-offset calibration now moves the rotor slowly (1 ms per
+  microstep). A fast 32-step burst was too fast for the rotor to follow and
+  produced false calibration failures.
+
 
 ## Examples
 
 | Example | What it demonstrates |
 |---|---|
-| `examples/torqueMode` | direct torque command over serial (`t<pct>`, `m<pct>`); use a load or small values because the motor is unloaded |
-| `examples/compliantPosition` | compliant position hold: push the shaft, it yields at the torque limit and returns; includes the stiction-break assist |
-| `examples/coggingCompensation` | cogging calibration and on/off/sign comparison |
+| `examples/torqueMode` | direct torque command over serial (`t<pct>`, `m<pct>`, `M<steps>,<torque>,<current>`) |
+| `examples/compliantPosition` | compliant position hold (`p/l/m/g/k`): push the shaft, it yields at the torque limit and returns |
+| `examples/coggingCompensation` | cogging calibration and on/off/sign comparison (`c/o/w/m/r/g`) |
 | `examples/encoderCalibrate` | encoder linearization calibration and flash storage (run in `NORMAL` mode) |
-| `examples/torqueControlTest` | full test harness with streaming telemetry and all commands |
+| `tools/torqueControlTest` | advanced test harness (not a getting-started example) with streaming telemetry |
 
 `tools/torque_serial.py` is a small host helper for the test harness.
 
@@ -110,7 +148,7 @@ Install this library in the Arduino libraries folder (or point Arduino CLI at
 it) and compile normally:
 
 ```powershell
-arduino-cli compile -b uStepperSTM32Boards:stm32:uStepperSTM32 --board-options pnum=USTEPPER_S32,upload_method=hidMethod,usb=CDCgen,xserial=generic --output-dir build_torque examples/torqueControlTest
+arduino-cli compile -b uStepperSTM32Boards:stm32:uStepperSTM32 --board-options pnum=USTEPPER_S32,upload_method=hidMethod,usb=CDCgen,xserial=generic --output-dir build_torque tools/torqueControlTest
 arduino-cli upload -p COM3 -b uStepperSTM32Boards:stm32:uStepperSTM32 --board-options pnum=USTEPPER_S32,upload_method=hidMethod,usb=CDCgen,xserial=generic --input-dir build_torque
 ```
 
@@ -120,7 +158,7 @@ The sketch must call `Serial.begin()` first (the HID auto-reset needs USB CDC).
 
 1. `examples/encoderCalibrate` (NORMAL mode, unloaded): builds the 512-point
    encoder linearization table and stores it in flash.
-2. `examples/torqueControlTest` (TORQUE mode) automatically calibrates the
+2. `tools/torqueControlTest` (TORQUE mode) automatically calibrates the
    electrical zero/direction at boot (holds phase 0, reads the encoder, checks
    the sign with an 8-microstep move).
 3. Cogging: send `c` in `torqueControlTest` (unloaded). It moves two revolutions
@@ -154,7 +192,7 @@ Stream format (50 Hz):
   10 %: 890 deg/s, 20 %: 1146, 30 %: 1194, 40 %: 1260, 50-80 %: ~1250.
 - Encoder linearization calibration completes and persists in flash.
 - Cogging calibration completes (~60 s) and produces a ~10 % table (run-to-run
-  ±5-18 %). The felt difference between `o0`/`o1` is small on this motor; `w-1`
+  Â±5-18 %). The felt difference between `o0`/`o1` is small on this motor; `w-1`
   was slightly better. Treat cogging compensation as experimental.
 - **Compliance finding:** with `l10` (10 % = 0.042 N.m) the shaft yields to a
   hand/weight load but does not return after release, because the restoring
@@ -166,8 +204,8 @@ Stream format (50 Hz):
   position loop is saturated at the compliance limit, the shaft is stationary
   and a position error remains, it briefly allows more torque (capped by the
   safety torque limit) to break stiction, then returns to the compliance limit.
-  Measured at `l10` with a 5 deg move: no kick → 0.4 deg (stalled);
-  `j20,100` → 3.8 deg; `j40,200` → 5.5 deg (slight overshoot). Use ~20-30 % /
+  Measured at `l10` with a 5 deg move: no kick â†’ 0.4 deg (stalled);
+  `j20,100` â†’ 3.8 deg; `j40,200` â†’ 5.5 deg (slight overshoot). Use ~20-30 % /
   100 ms for a gentle return assist, or keep the compliance limit at 20 %+ for
   strict torque limiting.
 - **Breakaway:** this unloaded motor/setup has a static breakaway of roughly
@@ -198,4 +236,3 @@ bit 27 `s2ga`; bit 28 `s2gb`; bit 29 `ola`; bit 30 `olb`; bit 31 `stst`.
 Start with a current-limited supply, low torque limits, and the motor unloaded.
 Rated torque is 0.42 N.m; a 10 cm lever gives ~4.2 N at 100 %. Long high-current
 runs heat the driver; let it cool and watch `otpw`/`ot` (bits 26/25).
-

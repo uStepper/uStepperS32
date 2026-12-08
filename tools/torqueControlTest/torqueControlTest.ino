@@ -1,5 +1,8 @@
 /**
- * Torque / compliant position control test firmware for uStepper S32.
+ * ADVANCED torque / compliant position test harness for uStepper S32.
+ *
+ * This is a development/test tool, not a getting-started example. Use
+ * examples/torqueMode or examples/compliantPosition for normal use.
  *
  * Serial protocol (115200 baud, USB CDC):
  *   t<pct>        torque command, -100..+100 % of rated torque
@@ -42,6 +45,8 @@ static void printStatus()
 {
 	Serial.println(F("--- status ---"));
 	Serial.print(F("mode=")); Serial.print(getUstepperMode());
+	Serial.print(F(" ready=")); Serial.print(stepper.isTorqueReady() ? 1 : 0);
+	Serial.print(F(" fault=")); Serial.println(stepper.getTorqueFault());
 	Serial.print(F(" pos=")); Serial.print(stepper.getPositionDeg(), 4);
 	Serial.print(F(" vel=")); Serial.print(stepper.torque.getVelocityDegPerSec(), 2);
 	Serial.print(F(" torque=")); Serial.println(stepper.getTorque(), 2);
@@ -190,13 +195,20 @@ void setup()
 	Serial.println(F("uStepper S32 torque control test"));
 
 	stepper.setup(TORQUE, 200);
+	if (!stepper.isTorqueReady())
+	{
+		Serial.println(F("TORQUE calibration failed: keep the shaft free and stationary, then reset."));
+		return;
+	}
 	stepper.setRatedTorqueCurrent(0.42f, 1.7f);
 	stepper.setTorqueLimit(100.0f);
-	stepper.setComplianceTorque(40.0f);
-	stepper.setMinCurrent(20.0f);
-	stepper.setPositionGains(5.0f, 0.2f, 0.0f);
-	stepper.setMaxVelocity(300.0f);
-	stepper.setMaxAcceleration(2000.0f);
+	stepper.setComplianceTorque(100.0f);
+	stepper.setMinCurrent(15.0f);
+	stepper.setPositionGains(10.0f, 0.0f, 0.5f);
+	stepper.setFrictionComp(0.0f);
+	stepper.setStictionKick(0.0f, 0);
+	stepper.setMaxVelocity(40.0f);
+	stepper.setMaxAcceleration(300.0f);
 	stepper.setTorque(0.0f);
 
 	Serial.println(F("ready"));

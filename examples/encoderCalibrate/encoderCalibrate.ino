@@ -2,9 +2,11 @@
  * Encoder linearization calibration for uStepper S32.
  *
  * Run once (with the motor unloaded). The result is stored in flash and
- * automatically applied by the library on subsequent boots.
+ * applied by the library in NORMAL/DROPIN modes.
+ * Torque-mode control uses the raw encoder for stability, so this table does
+ * not change torque/compliant-position behavior.
  *
- * After this completes, flash the torqueControlTest example.
+ * After this completes, flash torqueMode or compliantPosition.
  */
 
 #include <UstepperS32.h>

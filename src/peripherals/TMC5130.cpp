@@ -24,8 +24,8 @@ void TMC5130::init()
 	this->spiHandle.init();
 	this->sdPin.configureOutput();
 	this->spiPin.configureOutput();
-	
-	
+
+
 	if (ptr->mode == DROPIN)
 	{
 		//this->stepPin.configureOutput();
@@ -69,9 +69,9 @@ void TMC5130::init()
 	while (this->readRegister(VACTUAL) != 0)
 		;
 
-	
 
-	
+
+
 }
 
 int32_t TMC5130::getVelocity(void)
@@ -374,6 +374,10 @@ void TMC5130::setHoldCurrent(uint8_t current)
 
 int32_t TMC5130::writeRegister(uint8_t address, uint32_t datagram)
 {
+	// Serialize SPI access between the control ISR and the main context.
+	uint32_t primask = __get_PRIMASK();
+	__disable_irq();
+
 	semaphore.getLock();
 	// Enable SPI mode 3 to use TMC5130
 	LL_SPI_SetClockPhase(this->spiHandle._spiChannel, LL_SPI_PHASE_2EDGE);
@@ -397,16 +401,22 @@ int32_t TMC5130::writeRegister(uint8_t address, uint32_t datagram)
 	package |= this->spiHandle.transmit8BitData((datagram)&0xff);
 
 	this->spiHandle.csSet();
-	
+
 	semaphore.releaseLock();
-	
+
+	__set_PRIMASK(primask);
+
 	return package;
 }
 
 int32_t TMC5130::readRegister(uint8_t address)
 {
+	// Serialize SPI access between the control ISR and the main context.
+	uint32_t primask = __get_PRIMASK();
+	__disable_irq();
+
 	semaphore.getLock();
-	
+
 	// Enable SPI mode 3 to use TMC5130
 	LL_SPI_SetClockPhase(this->spiHandle._spiChannel, LL_SPI_PHASE_2EDGE);
 	LL_SPI_SetClockPolarity(this->spiHandle._spiChannel, LL_SPI_POLARITY_HIGH);
@@ -435,9 +445,11 @@ int32_t TMC5130::readRegister(uint8_t address)
 	this->spiHandle.csSet(); //Set cs pin high
 
 	this->lastReadValue = value;
-	
+
 	semaphore.releaseLock();
-	
+
+	__set_PRIMASK(primask);
+
 	return value;
 }
 

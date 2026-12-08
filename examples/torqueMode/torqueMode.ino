@@ -8,12 +8,13 @@
  * Serial commands (115200 baud, newline):
  *   t<pct>   set torque, -100..100 % of rated torque
  *   m<pct>   safety torque limit (default 50 %)
+ *   M<steps>,<torqueNm>,<currentA>  motor (default 200,0.42,1.7)
  *   s        print status
  *   z        zero the reported position
  *   h        help
  *
  * Rated torque/current defaults: 0.42 N.m / 1.7 A. Change them to match your
- * motor with setRatedTorqueCurrent().
+ * motor with the M command or setMotorParameters().
  */
 
 #include <UstepperS32.h>
@@ -22,7 +23,6 @@ UstepperS32 stepper;
 
 static char line[64];
 static uint8_t len = 0;
-static uint32_t lastPrint = 0;
 
 static void printStatus()
 {
@@ -36,8 +36,8 @@ static void printStatus()
 
 static void help()
 {
-	Serial.println(F("Commands: t<pct> torque | m<pct> limit | s status | z zero | h help"));
-	Serial.println(F("Example: t20 applies +20 % of rated torque"));
+	Serial.println(F("Commands: t<pct> torque | m<pct> limit | M<steps>,<torqueNm>,<currentA> motor | s status | z zero | h help"));
+	Serial.println(F("Example: t20 applies +20 % of rated torque; M200,0.42,1.7 sets a 200-step 0.42 N.m 1.7 A motor"));
 }
 
 static void handle(char *s)
@@ -57,6 +57,23 @@ static void handle(char *s)
 	case 'm':
 		stepper.setTorqueLimit(atof(s));
 		break;
+	case 'M':
+	{
+		char *p1 = strchr(s, ',');
+		char *p2 = p1 ? strchr(p1 + 1, ',') : nullptr;
+		if (p1 && p2)
+		{
+			uint16_t steps = (uint16_t)atoi(s);
+			float ratedTorque = atof(p1 + 1);
+			float ratedCurrent = atof(p2 + 1);
+			stepper.setMotorParameters(ratedTorque, ratedCurrent, steps);
+			Serial.print(F("motor set: ")); Serial.print(steps);
+			Serial.print(F(" steps, ")); Serial.print(ratedTorque);
+			Serial.print(F(" N.m, ")); Serial.print(ratedCurrent);
+			Serial.println(F(" A"));
+		}
+		break;
+	}
 	case 's':
 		printStatus();
 		break;
@@ -81,9 +98,14 @@ void setup()
 
 	Serial.println(F("uStepper S32 torque mode example"));
 	stepper.setup(TORQUE, 200);
-	stepper.setRatedTorqueCurrent(0.42f, 1.7f);
+	if (!stepper.isTorqueReady())
+	{
+		Serial.println(F("TORQUE calibration failed: keep the shaft free and stationary, then reset."));
+		return;
+	}
+	stepper.setMotorParameters(0.42f, 1.7f, 200);
 	stepper.setTorqueLimit(50.0f);   // start conservative
-	stepper.setMinCurrent(20.0f);
+	stepper.setMinCurrent(15.0f);
 	stepper.setTorque(0.0f);         // free
 	help();
 }
@@ -105,12 +127,5 @@ void loop()
 		{
 			line[len++] = c;
 		}
-	}
-
-	if (millis() - lastPrint > 1000)
-	{
-		lastPrint = millis();
-		// Uncomment to print periodically:
-		// printStatus();
 	}
 }
