@@ -49,6 +49,7 @@ class TorqueController
 	bool calibrateElectricalOffset(void);
 	bool calibrateCogging(void);
 	bool isCoggingReady(void) const { return coggingReady; }
+	bool isCoggingCompEnabled(void) const { return coggingCompEnabled; }
 	int16_t getCoggingEntry(uint16_t idx) const { return (idx < COGGING_TABLE_SIZE) ? coggingTable[idx] : 0; }
 	uint16_t getCoggingSize(void) const { return COGGING_TABLE_SIZE; }
 

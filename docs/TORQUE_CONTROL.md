@@ -37,6 +37,7 @@ stepper.setMinCurrent(percent);             // current floor in position/cogging
 stepper.setPosition(degrees);               // absolute compliant position
 stepper.setPositionGains(kp, kd, ki);       // %/deg, %/(deg/s), %/(deg*s)
 stepper.setCoggingComp(true/false);
+stepper.setStictionKick(percent, milliseconds); // optional return assist
 stepper.calibrateCogging();                 // unloaded, blocking
 stepper.zeroPosition();
 stepper.calibrateEncoder(30);               // run in NORMAL mode only (separate sketch)
@@ -44,6 +45,18 @@ stepper.calibrateEncoder(30);               // run in NORMAL mode only (separate
 
 `moveAngle()`, `moveToAngle()` and `moveSteps()` are routed through the torque
 controller in `TORQUE` mode. `getMotorState()` uses a 1 degree position window.
+
+## Examples
+
+| Example | What it demonstrates |
+|---|---|
+| `examples/torqueMode` | direct torque command over serial (`t<pct>`, `m<pct>`); use a load or small values because the motor is unloaded |
+| `examples/compliantPosition` | compliant position hold: push the shaft, it yields at the torque limit and returns; includes the stiction-break assist |
+| `examples/coggingCompensation` | cogging calibration and on/off/sign comparison |
+| `examples/encoderCalibrate` | encoder linearization calibration and flash storage (run in `NORMAL` mode) |
+| `examples/torqueControlTest` | full test harness with streaming telemetry and all commands |
+
+`tools/torque_serial.py` is a small host helper for the test harness.
 
 ## Build and upload (HID bootloader)
 

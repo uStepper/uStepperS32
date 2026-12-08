@@ -1,0 +1,6 @@
+profiles:
+  s32:
+    fqbn: uStepperSTM32Boards:stm32:uStepperSTM32
+    libraries:
+      - dir: ../..
+default_profile: s32
