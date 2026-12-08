@@ -41,6 +41,7 @@ class TorqueController
 	void setCoggingComp(bool enable);
 	void setCoggingScale(float scale);
 	void setStictionKick(float percent, uint16_t milliseconds);
+	void setFrictionComp(float percent);
 	void zeroPosition(void);
 	void setMaxVelAcc(float velDegPerSec, float accDegPerSec2);
 	void setRated(float ratedTorqueNm, float ratedCurrentA);
@@ -90,6 +91,8 @@ class TorqueController
 	volatile uint16_t kickMs = 100;
 	uint16_t kickTicks = 0;
 	uint16_t kickCooldown = 0;
+	/** Continuous Coulomb-friction compensation while stationary (0 = off). */
+	volatile float frictionCompPct = 0.0f;
 
 	// State
 	volatile bool running = false;

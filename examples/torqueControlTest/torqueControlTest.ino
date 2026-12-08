@@ -35,7 +35,7 @@ static void printHelp()
 {
 	Serial.println(F("t<pct> torque | p<deg> position | l<m> compliance | m<m> limit | i<m> min current"));
 	Serial.println(F("k<kp>,<kd>,<ki> gains | o<0|1> cogging | w<scale> cogging sign | v<fullsteps/s> max vel | a<fullsteps/s2> max acc"));
-	Serial.println(F("j<kick%>,<ms> stiction break | c calibrate cogging | z zero | s status | r read | d regs | g table | q<0|1> stream"));
+	Serial.println(F("j<kick%>,<ms> stiction break | f<pct> friction comp | c calibrate cogging | z zero | s status | r read | d regs | g table | q<0|1> stream"));
 }
 
 static void printStatus()
@@ -117,6 +117,9 @@ static void handleLine(char *s)
 		stepper.setStictionKick(pct, ms);
 		break;
 	}
+	case 'f':
+		stepper.setFrictionComp(parseFloat(s));
+		break;
 	case 'c':
 		Serial.println(F("cogging calibration started (unloaded)..."));
 		Serial.println(stepper.calibrateCogging() ? F("cogging calibration OK") : F("cogging calibration FAILED"));

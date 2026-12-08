@@ -428,6 +428,10 @@ class UstepperS32
 	 *  position loop is saturated and the shaft is stationary (0 = off). */
 	void setStictionKick(float percent, uint16_t milliseconds = 100);
 
+	/** Continuous Coulomb-friction compensation while the shaft is stationary
+	 *  (percent of rated torque; 0 = off). Helps the spring return to zero. */
+	void setFrictionComp(float percent);
+
 	/** Run the cogging calibration routine (motor must be unloaded). */
 	bool calibrateCogging(void);
 

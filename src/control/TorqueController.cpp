@@ -205,6 +205,20 @@ void TorqueController::slowLoop(void)
 		else if (torque < -complianceLimitPct)
 			torque = -complianceLimitPct;
 
+		float springTorque = torque;
+
+		// Continuous Coulomb-friction compensation: while the shaft is
+		// stationary and a position error remains, add a torque in the error
+		// direction to break static friction. This can exceed the compliance
+		// limit but is capped by the safety torque limit below.
+		if (!calAccumulate && frictionCompPct > 0.0f &&
+			fabsf(err) > 0.2f && fabsf(posVelDegS) < 3.0f)
+		{
+			float fric = (err > 0.0f ? 1.0f : -1.0f) * frictionCompPct;
+			if (fabsf(fric) > fabsf(torque))
+				torque = fric;
+		}
+
 		if (calAccumulate &&
 			fabsf(refVelDegS) > 18.0f &&
 			fabsf(targetAngleDeg - refAngleDeg) > 15.0f &&
@@ -219,12 +233,13 @@ void TorqueController::slowLoop(void)
 		// Optional stiction-break assist: when the loop is saturated at the
 		// compliance limit, the shaft is stationary and a position error
 		// remains, briefly allow extra torque (capped by torqueLimitPct).
-		if (!calAccumulate && kickPercent > complianceLimitPct + 0.01f)
+		if (!calAccumulate && frictionCompPct <= 0.0f &&
+			kickPercent > complianceLimitPct + 0.01f)
 		{
 			if (kickCooldown > 0)
 				kickCooldown--;
 
-			bool saturated = fabsf(torque) >= complianceLimitPct * 0.98f;
+			bool saturated = fabsf(springTorque) >= complianceLimitPct * 0.98f;
 			bool stationary = fabsf(posVelDegS) < 3.0f;
 			bool need = fabsf(err) > 0.2f;
 
@@ -663,6 +678,15 @@ void TorqueController::setStictionKick(float percent, uint16_t milliseconds)
 	kickMs = (milliseconds == 0) ? 1 : milliseconds;
 	kickTicks = 0;
 	kickCooldown = 0;
+}
+
+void TorqueController::setFrictionComp(float percent)
+{
+	if (percent < 0.0f)
+		percent = 0.0f;
+	if (percent > 100.0f)
+		percent = 100.0f;
+	frictionCompPct = percent;
 }
 
 void TorqueController::zeroPosition(void)

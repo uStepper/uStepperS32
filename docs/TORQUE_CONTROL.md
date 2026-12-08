@@ -38,6 +38,7 @@ stepper.setPosition(degrees);               // absolute compliant position
 stepper.setPositionGains(kp, kd, ki);       // %/deg, %/(deg/s), %/(deg*s)
 stepper.setCoggingComp(true/false);
 stepper.setStictionKick(percent, milliseconds); // optional return assist
+stepper.setFrictionComp(percent);               // continuous stiction compensation
 stepper.calibrateCogging();                 // unloaded, blocking
 stepper.zeroPosition();
 stepper.calibrateEncoder(30);               // run in NORMAL mode only (separate sketch)
@@ -79,6 +80,16 @@ p0
   integral term does the return.
 - If the compliance limit is below breakaway, no PID tuning can return it; the
   spring is simply weaker than friction. Raise the limit or use the kick.
+- **Stuck points:** the detent/breakaway torque varies with shaft angle, so a
+  spring that returns at most angles can still stick at the worst detents. A
+  continuous friction compensation (`f25`, i.e. 25 % of rated torque) applies
+  torque in the error direction whenever the shaft is stationary, so it can
+  break free and return. It can exceed the compliance limit but is capped by the
+  safety torque limit. Start with `f20`-`f30`; if it jitters near the reference,
+  reduce `f` or increase the deadband. The pulse kick (`j`) is an alternative and
+  is ignored while `f` is active.
+- Example: `l30, k5,0.3,0.5, f25` is the current compliantPosition default:
+  a 30 % spring/damper with 25 % friction compensation.
 
 ## Examples
 
@@ -122,6 +133,7 @@ t<pct> torque | p<deg> position | l<pct> compliance | m<pct> limit | i<pct> min 
 k<kp>,<kd>,<ki> gains | o<0|1> cogging | w<scale> cogging scale
 v<fullsteps/s> max velocity | a<fullsteps/s^2> max acceleration
 j<kick%>,<ms> stiction-break assist (0 = off)
+f<pct> continuous friction compensation (0 = off)
 c calibrate cogging | z zero position | s status | r MSCNT/MSCURACT
 d register dump | g cogging table summary | q<0|1> stream | h help
 ```
