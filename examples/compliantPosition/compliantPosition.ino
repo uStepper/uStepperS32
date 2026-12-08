@@ -2,21 +2,23 @@
  * uStepper S32 - compliant position example
  *
  * Holds a position reference with a torque limit. Push the shaft: it yields
- * when your force exceeds the limit and returns when released. The optional
- * stiction-break assist briefly exceeds the limit to overcome static friction
- * when returning from a small displacement.
+ * when your force exceeds the limit and returns when released. A continuous
+ * friction compensation term breaks static friction so the spring returns to
+ * the reference; Kp/Kd/Ki shape the spring stiffness and damping.
  *
  * Serial commands (115200 baud, newline):
  *   p<deg>        position reference (default 0)
- *   l<pct>        compliance torque limit (default 20 % of rated)
- *   j<pct>,<ms>   stiction-break assist (default 20,100; j0,100 disables)
- *   k<kp>,<kd>,<ki> position gains (default 5,0.2,0)
+ *   l<pct>        compliance torque limit (default 30 % of rated)
+ *   f<pct>        friction compensation (default 35 %; f0 disables)
+ *   k<kp>,<kd>,<ki> position gains (default 5,0.3,0.5)
+ *   j<pct>,<ms>   optional pulse kick (ignored while f>0)
  *   t<pct>        switch to direct torque mode (t0 = free); p<deg> returns
  *   s             status
  *   z             zero position at the current shaft angle
  *   h             help
  *
  * Rated torque/current defaults: 0.42 N.m / 1.7 A.
+ * Pure spring/damper without friction return: k5,0.3,0 and f0.
  */
 
 #include <UstepperS32.h>
