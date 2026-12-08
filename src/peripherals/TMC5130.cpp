@@ -454,3 +454,88 @@ void TMC5130::setOperationMode(uint8_t mode)
 		this->spiPin.reset();  //Set SPI_MODE pin low
 	}
 }
+
+void TMC5130::configureStepDir(uint8_t mres)
+{
+	// STEP/DIR mode: SD_MODE high, SPI_MODE stays high so SPI register access works.
+	this->sdPin.set();
+	this->spiPin.set();
+	this->enablePin.reset(); // EN active low -> driver enabled
+
+	// SpreadCycle (no StealthChop), keep analog current scaling as the board expects.
+	this->writeRegister(GCONF, EN_PWM_MODE(0) | I_SCALE_ANALOG(1));
+
+	// MicroPlyer interpolation disabled so each STEP is an exact MRES microstep.
+	this->writeRegister(CHOPCONF,
+						 MRES(mres) | INTPOL(0) | DEDGE(0) |
+						 TBL(2) | TOFF(5) | HSTRT_TFD(4) | HEND(0));
+
+	// No CoolStep / StallGuard in torque control.
+	this->writeRegister(COOLCONF, 0);
+	this->writeRegister(TCOOLTHRS, 0);
+	this->writeRegister(THIGH, 0);
+	this->writeRegister(SW_MODE, 0);
+
+	// Do not drop to a lower holding current while a torque is commanded.
+	this->writeRegister(TPOWERDOWN, 0);
+	this->writeRegister(IHOLD_IRUN, IRUN(0) | IHOLD(0) | IHOLDDELAY(0));
+
+	this->current = 0;
+	this->holdCurrent = 0;
+	this->mode = DRIVER_STOP;
+}
+
+void TMC5130::setIRUN(uint8_t irun)
+{
+	if (irun > 31)
+		irun = 31;
+
+	this->writeRegister(IHOLD_IRUN, IRUN(irun) | IHOLD(irun) | IHOLDDELAY(0));
+	this->current = irun;
+	this->holdCurrent = irun;
+}
+
+void TMC5130::setTPOWERDOWN(uint8_t value)
+{
+	this->writeRegister(TPOWERDOWN, value);
+}
+
+uint16_t TMC5130::readMSCNT(void)
+{
+	return (uint16_t)(this->readRegister(MSCNT) & 0x3FF);
+}
+
+int32_t TMC5130::readMSCURACT(void)
+{
+	return this->readRegister(MSCURACT);
+}
+
+int16_t TMC5130::getMSCURACT_A(void)
+{
+	int16_t v = (int16_t)(this->readRegister(MSCURACT) & 0x1FF);
+	if (v & 0x100)
+		v -= 0x200;
+	return v;
+}
+
+int16_t TMC5130::getMSCURACT_B(void)
+{
+	int16_t v = (int16_t)((this->readRegister(MSCURACT) >> 16) & 0x1FF);
+	if (v & 0x100)
+		v -= 0x200;
+	return v;
+}
+
+void TMC5130::setPositionCounter(int32_t value)
+{
+	this->writeRegister(XACTUAL, (uint32_t)value);
+	this->xActual = value;
+}
+
+void TMC5130::enableDriver(bool enable)
+{
+	if (enable)
+		this->enablePin.reset(); // active low
+	else
+		this->enablePin.set();
+}

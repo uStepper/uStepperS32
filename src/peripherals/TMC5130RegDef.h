@@ -52,7 +52,8 @@
 
 #define DISS2G(n) (((n)&0x1UL) << 30)   /**< Please check datasheet for register description */
 #define DEDGE(n) (((n)&0x1UL) << 29)	/**< Please check datasheet for register description */
-#define INTPOL(n) (((n)&0x1UL) << 28)   /**< Please check datasheet for register description */
+#define INTPOL(n) (((n)&0x1UL) << 28)   /**< MicroPlyer interpolation to 256 microsteps */
+#define INTPOL_BIT(n) (((n)&0x1UL) << 28) /**< Alias for INTPOL */
 #define MRES(n) (((n)&0xFUL) << 24)		/**< Please check datasheet for register description */
 #define SYNC(n) (((n)&0xFUL) << 20)		/**< Please check datasheet for register description */
 #define VHIGHCHM(n) (((n)&0x1UL) << 19) /**< Please check datasheet for register description */
@@ -81,6 +82,9 @@
 #define DCCTRL 0x6E					  /**< Please check datasheet for register description */
 #define DC_SG(n) (((n)&0xFFUL) << 16) /**< Please check datasheet for register description */
 #define DC_TIME(n) (((n)&0x3FF) << 0) /**< Please check datasheet for register description */
+
+#define MSCNT 0x6A   /**< Microstep counter (current microstep table position) */
+#define MSCURACT 0x6B /**< Actual coil currents (CUR_A bits 0-8, CUR_B bits 16-24) */
 
 #define DRV_STATUS 0x6F /**< stallGuard2 value and driver error flags*/
 

@@ -19,3 +19,5 @@ docs/*
 !docs/*rar
 !docs/uStepper*
 !docs/ModbusUtilitiesDocumentation.md
+build_*/
+!docs/TORQUE_CONTROL.md

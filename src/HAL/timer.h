@@ -15,6 +15,7 @@
 	void mainTimerInit(void);
 	void mainTimerPause();
 	void mainTimerStart();
+	void mainTimerSetFrequency(uint32_t hz);
 
 #ifdef __cplusplus
 	}

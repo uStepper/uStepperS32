@@ -7,6 +7,8 @@
 #include "HAL/gpio.h"
 #include "peripherals/TMC5130.h"
 #include "peripherals/TLE5012B.h"
+#include "peripherals/EncoderCalibration.h"
+#include "control/TorqueController.h"
 #include "HAL/timer.h"
 #include "callbacks.h"
 #include "utils/dropin.h"
@@ -32,6 +34,7 @@ class UstepperS32;
 #define NORMAL 0	   /**< Value defining normal mode*/
 #define DROPIN 1	   /**< Value defining dropin mode for 3d printer/CNC controller boards*/
 #define CLOSEDLOOP 2   /**< Value defining closed loop mode for normal library functions*/
+#define TORQUE 3	   /**< Value defining encoder-based torque/servo control mode*/
 #define PID CLOSEDLOOP /**< Value defining PID mode for normal library functions. only here for backwards compatibility*/
 
 #define ACCELERATIONCONVERSION 0.0220 //1.0 / (DRIVERCLOCKFREQ*DRIVERCLOCKFREQ / (512*256) / 16777216) /**< page 74 datasheet*/
@@ -51,12 +54,14 @@ class UstepperS32
 	friend class TLE5012B;
 	friend class Dropin;
 	friend class ModbusUtils;
+	friend class TorqueController;
 
   public:
 	TLE5012B encoder;
 	TMC5130 driver;
 	Dropin dropin;
 	ModbusUtils modbus;
+	TorqueController torque;
 	
 	/**
 	 * @brief	Constructor of uStepper class
@@ -396,6 +401,52 @@ class UstepperS32
 
 	void checkOrientation(float distance = 10);
 
+	// ========== Torque / compliant position control (TORQUE mode) ==========
+
+	/** Set the torque command in percent of rated torque (-100 .. +100). */
+	void setTorque(float percent);
+
+	/** Set the safety torque limit in percent of rated torque. */
+	void setTorqueLimit(float percent);
+
+	/** Set the maximum torque the position loop may apply (compliant hold). */
+	void setComplianceTorque(float percent);
+
+	/** Set the minimum current floor used in position/cogging mode (percent of rated current). */
+	void setMinCurrent(float percent);
+
+	/** Set an absolute position reference in degrees (compliant position mode). */
+	void setPosition(float degrees);
+
+	/** Set the position loop gains (percent per degree, percent per deg/s, percent per deg*s). */
+	void setPositionGains(float kp, float kd, float ki = 0);
+
+	/** Enable or disable cogging feed-forward compensation. */
+	void setCoggingComp(bool enable);
+
+	/** Run the cogging calibration routine (motor must be unloaded). */
+	bool calibrateCogging(void);
+
+	/** Zero the reported position at the current shaft angle. */
+	void zeroPosition(void);
+
+	/** Set the motor rated torque (N.m) and rated current (A) used for the % mapping. */
+	void setRatedTorqueCurrent(float ratedTorqueNm, float ratedCurrentA);
+
+	float getTorque(void);
+	float getLoadAngleDeg(void);
+	float getCurrentA(void);
+	float getPositionDeg(void);
+	uint32_t getLoopTimeUs(void);
+	int16_t getMSCURACT_A(void);
+	int16_t getMSCURACT_B(void);
+	uint16_t getMSCNT(void);
+
+	// ========== Encoder linearization calibration ==========
+	bool calibrateEncoder(uint8_t current = 30);
+	bool isEncoderCalibrated(void);
+	bool eraseEncoderCalibration(void);
+
   private:
 	friend void mainTimerCallback();
 	friend void dropInStepInputEXTI();
@@ -419,6 +470,16 @@ class UstepperS32
      *  which take in values with units of ( fullsteps / s^2 ). */
 	float maxAcceleration;
 	float maxDeceleration;
+
+	/** User-facing values in fullsteps/s and fullsteps/s^2 (used by torque mode). */
+	float maxVelocityFPS = 100.0f;
+	float maxAccelerationFPS2 = 2000.0f;
+	float maxDecelerationFPS2 = 2000.0f;
+	float positionThresholdDeg = 1.0f;
+
+	/** Encoder linearization table. */
+	EncoderCalibration encoderCalibration;
+	bool torqueReady = false;
 
 	float rpmToVelocity;
 	float angleToStep;

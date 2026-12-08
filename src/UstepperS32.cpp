@@ -45,6 +45,7 @@ UstepperS32::UstepperS32() : driver(), encoder(), dropin()
 	ptr = this;
 
 	this->microSteps = 256;
+	this->mode = NORMAL;
 
 	this->setMaxAcceleration(2000.0, false);
 	this->setMaxDeceleration(2000.0, false);
@@ -56,6 +57,7 @@ UstepperS32::UstepperS32(float acceleration, float velocity) : driver(), encoder
 	ptr = this;
 
 	this->microSteps = 256;
+	this->mode = NORMAL;
 
 	this->setMaxDeceleration(acceleration, false);
 	this->setMaxAcceleration(acceleration, false);
@@ -92,9 +94,15 @@ void UstepperS32::setup(uint8_t mode,
 	this->driver.setDeceleration((uint32_t)(this->maxDeceleration));
 	this->driver.setAcceleration((uint32_t)(this->maxAcceleration));
 
-	this->setCurrent(40.0);
-	this->setHoldCurrent(40.0);
+	if (mode != TORQUE)
+	{
+		this->setCurrent(40.0);
+		this->setHoldCurrent(40.0);
+	}
 
+	// Load encoder linearization (if calibrated) and attach it before homing.
+	encoderCalibration.loadFromFlash();
+	encoder.setCalibration(&encoderCalibration);
 
 	if (setHome == true)
 	{
@@ -108,6 +116,24 @@ void UstepperS32::setup(uint8_t mode,
 	this->mode = mode;
 
 	mainTimerInit();
+
+	if (mode == TORQUE)
+	{
+		// Take over the driver in STEP/DIR mode and bring up the torque loop.
+		mainTimerPause();
+		this->driver.configureStepDir(4);
+		this->torque.init(this);
+		this->torque.setMaxVelAcc(
+			this->maxVelocityFPS * 360.0f / (float)this->fullSteps,
+			this->maxAccelerationFPS2 * 360.0f / (float)this->fullSteps);
+		this->torque.calibrateElectricalOffset();
+		mainTimerSetFrequency((uint32_t)TORQUE_FAST_HZ);
+		this->torque.start();
+		this->torqueReady = true;
+		mainTimerStart();
+		return;
+	}
+
 	if (mode == DROPIN)
 	{
 		dropin.init(dropinStepSize);
@@ -132,6 +158,24 @@ void UstepperS32::runContinous(bool direction)
 
 bool UstepperS32::getMotorState(uint8_t statusType)
 {
+	if (this->mode == TORQUE && this->torqueReady)
+	{
+		float vel = fabsf(this->torque.getVelocityDegPerSec());
+		float err = fabsf(this->torque.getTargetErrorDeg());
+
+		switch (statusType)
+		{
+		case POSITION_REACHED:
+			return (err < this->positionThresholdDeg && vel < 1.0f) ? 0 : 1;
+		case STANDSTILL:
+			return (vel < 1.0f) ? 0 : 1;
+		case VELOCITY_REACHED:
+			return 0;
+		default:
+			break;
+		}
+	}
+
 	this->driver.readMotorStatus();
 	if (this->driver.status & statusType)
 	{
@@ -189,6 +233,16 @@ void UstepperS32::checkOrientation(float distance)
 
 void UstepperS32::setMaxVelocity(float velocity, bool applyToDriver)
 {
+	float fps = fabsf(velocity);
+	this->maxVelocityFPS = fps;
+
+	if (this->mode == TORQUE && this->torqueReady)
+	{
+		this->torque.setMaxVelAcc(fps * 360.0f / (float)this->fullSteps,
+								  this->maxAccelerationFPS2 * 360.0f / (float)this->fullSteps);
+		return;
+	}
+
 	velocity *= (float)this->microSteps;
 	velocity = abs(velocity) * VELOCITYCONVERSION;
 
@@ -204,6 +258,16 @@ void UstepperS32::setMaxVelocity(float velocity, bool applyToDriver)
 
 void UstepperS32::setMaxAcceleration(float acceleration, bool applyToDriver)
 {
+	float fps2 = fabsf(acceleration);
+	this->maxAccelerationFPS2 = fps2;
+
+	if (this->mode == TORQUE && this->torqueReady)
+	{
+		this->torque.setMaxVelAcc(this->maxVelocityFPS * 360.0f / (float)this->fullSteps,
+								  fps2 * 360.0f / (float)this->fullSteps);
+		return;
+	}
+
 	acceleration *= (float)this->microSteps;
 	acceleration = abs(acceleration) * ACCELERATIONCONVERSION;
 
@@ -220,6 +284,14 @@ void UstepperS32::setMaxAcceleration(float acceleration, bool applyToDriver)
 
 void UstepperS32::setMaxDeceleration(float deceleration, bool applyToDriver)
 {
+	float fps2 = fabsf(deceleration);
+	this->maxDecelerationFPS2 = fps2;
+
+	if (this->mode == TORQUE && this->torqueReady)
+	{
+		return;
+	}
+
 	deceleration *= (float)this->microSteps;
 	deceleration = abs(deceleration) * ACCELERATIONCONVERSION;
 
@@ -236,6 +308,13 @@ void UstepperS32::setMaxDeceleration(float deceleration, bool applyToDriver)
 
 void UstepperS32::moveSteps(int32_t steps)
 {
+	if (this->mode == TORQUE && this->torqueReady)
+	{
+		float degrees = (float)steps * 360.0f / ((float)this->fullSteps * (float)this->microSteps);
+		this->torque.setPositionDeg(this->torque.getPositionDeg() + degrees);
+		return;
+	}
+
 	this->driver.setDeceleration((uint16_t)(this->maxDeceleration));
 	this->driver.setAcceleration((uint16_t)(this->maxAcceleration));
 	this->driver.setVelocity((uint32_t)(this->maxVelocity));
@@ -249,6 +328,12 @@ void UstepperS32::moveSteps(int32_t steps)
 
 void UstepperS32::moveAngle(float angle)
 {
+	if (this->mode == TORQUE && this->torqueReady)
+	{
+		this->torque.setPositionDeg(this->torque.getPositionDeg() + angle);
+		return;
+	}
+
 	int32_t steps;
 
 	if (angle < 0.0)
@@ -265,6 +350,12 @@ void UstepperS32::moveAngle(float angle)
 
 void UstepperS32::moveToAngle(float angle)
 {
+	if (this->mode == TORQUE && this->torqueReady)
+	{
+		this->torque.setPositionDeg(angle);
+		return;
+	}
+
 	float diff;
 	int32_t steps;
 
@@ -420,6 +511,12 @@ void UstepperS32::setRPM(float rpm)
 
 void UstepperS32::stop(bool mode)
 {
+	if (this->mode == TORQUE && this->torqueReady)
+	{
+		this->torque.setTorquePercent(0.0f);
+		this->torque.setPositionDeg(this->torque.getPositionDeg());
+		return;
+	}
 
 	if (mode == HARD)
 	{
@@ -506,4 +603,309 @@ void UstepperS32::setHoldCurrent(double current)
 extern "C" uint8_t getUstepperMode()
 {
 	return ptr->mode;
+}
+
+// ===================== Torque / compliant position API =====================
+
+void UstepperS32::setTorque(float percent)
+{
+	if (this->torqueReady)
+		this->torque.setTorquePercent(percent);
+}
+
+void UstepperS32::setTorqueLimit(float percent)
+{
+	if (this->torqueReady)
+		this->torque.setTorqueLimit(percent);
+}
+
+void UstepperS32::setComplianceTorque(float percent)
+{
+	if (this->torqueReady)
+		this->torque.setComplianceTorque(percent);
+}
+
+void UstepperS32::setMinCurrent(float percent)
+{
+	if (this->torqueReady)
+		this->torque.setMinCurrent(percent);
+}
+
+void UstepperS32::setPosition(float degrees)
+{
+	if (this->torqueReady)
+		this->torque.setPositionDeg(degrees);
+}
+
+void UstepperS32::setPositionGains(float kp, float kd, float ki)
+{
+	if (this->torqueReady)
+		this->torque.setPositionGains(kp, kd, ki);
+}
+
+void UstepperS32::setCoggingComp(bool enable)
+{
+	if (this->torqueReady)
+		this->torque.setCoggingComp(enable);
+}
+
+bool UstepperS32::calibrateCogging(void)
+{
+	if (!this->torqueReady)
+		return false;
+	return this->torque.calibrateCogging();
+}
+
+void UstepperS32::zeroPosition(void)
+{
+	if (this->torqueReady)
+		this->torque.zeroPosition();
+}
+
+void UstepperS32::setRatedTorqueCurrent(float ratedTorqueNm, float ratedCurrentA)
+{
+	if (this->torqueReady)
+		this->torque.setRated(ratedTorqueNm, ratedCurrentA);
+}
+
+float UstepperS32::getTorque(void)
+{
+	return this->torqueReady ? this->torque.getTorquePercent() : 0.0f;
+}
+
+float UstepperS32::getLoadAngleDeg(void)
+{
+	return this->torqueReady ? this->torque.getLoadAngleDeg() : 0.0f;
+}
+
+float UstepperS32::getCurrentA(void)
+{
+	return this->torqueReady ? this->torque.getCurrentA() : 0.0f;
+}
+
+float UstepperS32::getPositionDeg(void)
+{
+	return this->torqueReady ? this->torque.getPositionDeg() : 0.0f;
+}
+
+uint32_t UstepperS32::getLoopTimeUs(void)
+{
+	return this->torqueReady ? this->torque.getLoopTimeUs() : 0;
+}
+
+int16_t UstepperS32::getMSCURACT_A(void)
+{
+	return this->torqueReady ? this->torque.getMSCURACT_A() : 0;
+}
+
+int16_t UstepperS32::getMSCURACT_B(void)
+{
+	return this->torqueReady ? this->torque.getMSCURACT_B() : 0;
+}
+
+uint16_t UstepperS32::getMSCNT(void)
+{
+	return this->torqueReady ? this->torque.getMSCNT() : 0;
+}
+
+// ===================== Encoder linearization calibration =====================
+
+bool UstepperS32::calibrateEncoder(uint8_t current)
+{
+	// This routine uses the internal ramp generator, so it must not run in TORQUE mode.
+	if (this->mode == TORQUE)
+	{
+		return false;
+	}
+
+	bool wasPidEnabled = !this->pidDisabled;
+	uint8_t prevMode = this->mode;
+	this->disablePid();
+	this->stop(HARD);
+	delay(500);
+
+	mainTimerPause();
+
+	this->setCurrent((double)current);
+
+	int32_t stepsPerRev = (int32_t)this->fullSteps * (int32_t)this->microSteps;
+	const int32_t binSize = ENCODER_COUNTS_PER_REV / CALIBRATION_TABLE_SIZE; // 64
+	const int32_t revsPerDir = CALIBRATION_NUM_REVOLUTIONS / 2;
+
+	int32_t errorSum[CALIBRATION_TABLE_SIZE];
+	uint16_t errorCount[CALIBRATION_TABLE_SIZE];
+	memset(errorSum, 0, sizeof(errorSum));
+	memset(errorCount, 0, sizeof(errorCount));
+
+	this->driver.writeRegister(XACTUAL, 0);
+	this->driver.writeRegister(XTARGET, 0);
+	delay(200);
+
+	uint32_t calVelocity = 10000;
+	this->driver.setAcceleration(500);
+	this->driver.setDeceleration(500);
+
+	uint32_t totalSamples = 0;
+	uint32_t startTime = millis();
+
+	// Forward pass
+	this->driver.writeRegister(XACTUAL, 0);
+	delay(100);
+	this->driver.setVelocity(calVelocity);
+	this->driver.setRampMode(VELOCITY_MODE_POS);
+	delay(2000);
+
+	while (true)
+	{
+		int32_t xactual = this->driver.readRegister(XACTUAL);
+		uint16_t encRaw = this->encoder.readAngleAbsolute();
+
+		if (xactual >= stepsPerRev * revsPerDir)
+			break;
+
+		if (millis() - startTime > 180000UL)
+		{
+			this->driver.setVelocity(0);
+			delay(500);
+			mainTimerStart();
+			return false;
+		}
+
+		int32_t posInRev = xactual % stepsPerRev;
+		if (posInRev < 0)
+			posInRev += stepsPerRev;
+		int32_t expectedEnc = (int32_t)((int64_t)posInRev * ENCODER_COUNTS_PER_REV / stepsPerRev);
+
+		int32_t error = (int32_t)encRaw - expectedEnc;
+		if (error > ENCODER_COUNTS_PER_REV / 2)
+			error -= ENCODER_COUNTS_PER_REV;
+		if (error < -ENCODER_COUNTS_PER_REV / 2)
+			error += ENCODER_COUNTS_PER_REV;
+
+		uint16_t bin = (uint16_t)(expectedEnc / binSize);
+		if (bin >= CALIBRATION_TABLE_SIZE)
+			bin = CALIBRATION_TABLE_SIZE - 1;
+
+		errorSum[bin] += error;
+		if (errorCount[bin] < 60000)
+			errorCount[bin]++;
+		totalSamples++;
+
+		delayMicroseconds(1000);
+	}
+
+	this->driver.setVelocity(0);
+	delay(2000);
+
+	// Reverse pass
+	int32_t reverseStart = this->driver.readRegister(XACTUAL);
+	this->driver.setVelocity(calVelocity);
+	this->driver.writeRegister(RAMPMODE, VELOCITY_MODE_NEG);
+	delay(2000);
+
+	uint32_t revSamples = 0;
+	while (true)
+	{
+		int32_t xactual = this->driver.readRegister(XACTUAL);
+		uint16_t encRaw = this->encoder.readAngleAbsolute();
+
+		int32_t traveled = reverseStart - xactual;
+		if (traveled >= stepsPerRev * revsPerDir)
+			break;
+
+		if (millis() - startTime > 180000UL)
+		{
+			this->driver.setVelocity(0);
+			delay(500);
+			mainTimerStart();
+			return false;
+		}
+
+		int32_t posInRev = xactual % stepsPerRev;
+		if (posInRev < 0)
+			posInRev += stepsPerRev;
+		int32_t expectedEnc = (int32_t)((int64_t)posInRev * ENCODER_COUNTS_PER_REV / stepsPerRev);
+
+		int32_t error = (int32_t)encRaw - expectedEnc;
+		if (error > ENCODER_COUNTS_PER_REV / 2)
+			error -= ENCODER_COUNTS_PER_REV;
+		if (error < -ENCODER_COUNTS_PER_REV / 2)
+			error += ENCODER_COUNTS_PER_REV;
+
+		uint16_t bin = (uint16_t)(expectedEnc / binSize);
+		if (bin >= CALIBRATION_TABLE_SIZE)
+			bin = CALIBRATION_TABLE_SIZE - 1;
+
+		errorSum[bin] += error;
+		if (errorCount[bin] < 60000)
+			errorCount[bin]++;
+		totalSamples++;
+		revSamples++;
+
+		delayMicroseconds(1000);
+	}
+
+	this->driver.setVelocity(0);
+	delay(1000);
+
+	uint16_t emptyBins = 0;
+	for (uint16_t b = 0; b < CALIBRATION_TABLE_SIZE; b++)
+	{
+		if (errorCount[b] > 0)
+		{
+			int16_t avgError = (int16_t)(errorSum[b] / (int32_t)errorCount[b]);
+			encoderCalibration.setCorrectionEntry(b, -avgError);
+		}
+		else
+		{
+			encoderCalibration.setCorrectionEntry(b, 0);
+			emptyBins++;
+		}
+	}
+	(void)emptyBins;
+
+	// 5-tap smoothing
+	int16_t tempBuf[CALIBRATION_TABLE_SIZE];
+	const int16_t *corr = encoderCalibration.getCorrectionTable();
+	for (uint16_t b = 0; b < CALIBRATION_TABLE_SIZE; b++)
+	{
+		int32_t sum = 0;
+		for (int8_t k = -2; k <= 2; k++)
+		{
+			uint16_t idx = (b + k + CALIBRATION_TABLE_SIZE) % CALIBRATION_TABLE_SIZE;
+			sum += corr[idx];
+		}
+		tempBuf[b] = (int16_t)(sum / 5);
+	}
+	for (uint16_t b = 0; b < CALIBRATION_TABLE_SIZE; b++)
+	{
+		encoderCalibration.setCorrectionEntry(b, tempBuf[b]);
+	}
+
+	encoderCalibration.finalizeCalibration();
+	bool saved = encoderCalibration.saveToFlash();
+
+	this->encoder.setCalibration(&encoderCalibration);
+
+	mainTimerStart();
+
+	this->encoder.setHome();
+
+	if (wasPidEnabled)
+	{
+		this->enablePid();
+	}
+	this->mode = prevMode;
+
+	return saved;
+}
+
+bool UstepperS32::isEncoderCalibrated(void)
+{
+	return encoderCalibration.isCalibrated();
+}
+
+bool UstepperS32::eraseEncoderCalibration(void)
+{
+	return encoderCalibration.eraseCalibration();
 }
