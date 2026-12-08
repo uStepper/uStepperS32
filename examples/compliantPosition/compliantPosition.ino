@@ -1,5 +1,5 @@
 /**
- * uStepper S32 — compliant position example
+ * uStepper S32 - compliant position example
  *
  * Holds a position reference with a torque limit. Push the shaft: it yields
  * when your force exceeds the limit and returns when released. The optional

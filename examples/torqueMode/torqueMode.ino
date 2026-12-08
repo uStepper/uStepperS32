@@ -1,5 +1,5 @@
 /**
- * uStepper S32 — torque mode example
+ * uStepper S32 - torque mode example
  *
  * Applies a torque command in percent of rated torque (-100 .. +100).
  * 0 % means free (no torque). The motor is unloaded, so any positive or

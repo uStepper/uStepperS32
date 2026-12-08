@@ -1,5 +1,5 @@
 /**
- * uStepper S32 — cogging calibration / compensation example
+ * uStepper S32 - cogging calibration / compensation example
  *
  * The motor must be UNLOADED during calibration. The routine turns the shaft
  * two revolutions forward and back at a slow speed and builds a position-

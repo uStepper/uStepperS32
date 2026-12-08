@@ -60,10 +60,11 @@ controller in `TORQUE` mode. `getMotorState()` uses a 1 degree position window.
 
 ## Build and upload (HID bootloader)
 
-Use the local library profile in each example (`sketch.yaml` points to `../..`):
+Install this library in the Arduino libraries folder (or point Arduino CLI at
+it) and compile normally:
 
 ```powershell
-arduino-cli compile --profile s32 --board-options pnum=USTEPPER_S32,upload_method=hidMethod,usb=CDCgen,xserial=generic --output-dir build_torque examples/torqueControlTest
+arduino-cli compile -b uStepperSTM32Boards:stm32:uStepperSTM32 --board-options pnum=USTEPPER_S32,upload_method=hidMethod,usb=CDCgen,xserial=generic --output-dir build_torque examples/torqueControlTest
 arduino-cli upload -p COM3 -b uStepperSTM32Boards:stm32:uStepperSTM32 --board-options pnum=USTEPPER_S32,upload_method=hidMethod,usb=CDCgen,xserial=generic --input-dir build_torque
 ```
 
