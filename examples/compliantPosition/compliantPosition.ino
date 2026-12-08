@@ -41,6 +41,8 @@ static void help()
 {
 	Serial.println(F("Commands: p<deg> position | l<pct> compliance | j<pct>,<ms> kick | k<kp>,<kd>,<ki> gains"));
 	Serial.println(F("          t<pct> direct torque (t0 free) | s status | z zero | h help"));
+	Serial.println(F("Defaults: l30, k5,0.3,0.5, j40,100 (spring/damper with friction return)"));
+	Serial.println(F("For a pure spring/damper without integral: k5,0.3,0"));
 	Serial.println(F("Push the shaft and release it to feel the compliant hold."));
 }
 
@@ -111,10 +113,12 @@ void setup()
 	stepper.setup(TORQUE, 200);
 	stepper.setRatedTorqueCurrent(0.42f, 1.7f);
 	stepper.setTorqueLimit(100.0f);
-	stepper.setComplianceTorque(20.0f);
+	stepper.setComplianceTorque(30.0f);
 	stepper.setMinCurrent(20.0f);
-	stepper.setPositionGains(5.0f, 0.2f, 0.0f);
-	stepper.setStictionKick(20.0f, 100);
+	// Kp = spring stiffness, Kd = damping, Ki removes the friction deadband.
+	stepper.setPositionGains(5.0f, 0.3f, 0.5f);
+	// Must be above the compliance limit to be active.
+	stepper.setStictionKick(40.0f, 100);
 	stepper.zeroPosition();
 	stepper.setPosition(0.0f);
 	help();
