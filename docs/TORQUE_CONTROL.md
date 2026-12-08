@@ -82,14 +82,15 @@ p0
   spring is simply weaker than friction. Raise the limit or use the kick.
 - **Stuck points:** the detent/breakaway torque varies with shaft angle, so a
   spring that returns at most angles can still stick at the worst detents. A
-  continuous friction compensation (`f25`, i.e. 25 % of rated torque) applies
+  continuous friction compensation (`f35`, i.e. 35 % of rated torque) applies
   torque in the error direction whenever the shaft is stationary, so it can
   break free and return. It can exceed the compliance limit but is capped by the
-  safety torque limit. Start with `f20`-`f30`; if it jitters near the reference,
-  reduce `f` or increase the deadband. The pulse kick (`j`) is an alternative and
-  is ignored while `f` is active.
-- Example: `l30, k5,0.3,0.5, f25` is the current compliantPosition default:
-  a 30 % spring/damper with 25 % friction compensation.
+  safety torque limit. Start with `f25`; if it sticks at the worst detents, raise
+  to `f35`-`f40`. If it jitters near the reference, reduce `f` or increase the
+  deadband. The pulse kick (`j`) is an alternative and is ignored while `f` is
+  active.
+- Example: `l30, k5,0.3,0.5, f35` is the current compliantPosition default:
+  a 30 % spring/damper with 35 % friction compensation.
 
 ## Examples
 

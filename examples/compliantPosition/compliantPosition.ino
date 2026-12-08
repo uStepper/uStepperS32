@@ -41,7 +41,7 @@ static void help()
 {
 	Serial.println(F("Commands: p<deg> position | l<pct> compliance | f<pct> friction comp | j<pct>,<ms> kick | k<kp>,<kd>,<ki> gains"));
 	Serial.println(F("          t<pct> direct torque (t0 free) | s status | z zero | h help"));
-	Serial.println(F("Defaults: l30, k5,0.3,0.5, f25 (spring/damper with friction return)"));
+	Serial.println(F("Defaults: l30, k5,0.3,0.5, f35 (spring/damper with friction return)"));
 	Serial.println(F("For a pure spring/damper: k5,0.3,0 and f0"));
 	Serial.println(F("Push the shaft and release it to feel the compliant hold."));
 }
@@ -122,7 +122,7 @@ void setup()
 	stepper.setPositionGains(5.0f, 0.3f, 0.5f);
 	// Continuous Coulomb-friction compensation: breaks stiction and lets the
 	// spring return to the reference even at low compliance limits.
-	stepper.setFrictionComp(25.0f);
+	stepper.setFrictionComp(35.0f);
 	stepper.zeroPosition();
 	stepper.setPosition(0.0f);
 	help();
