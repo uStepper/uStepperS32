@@ -649,6 +649,13 @@ void UstepperS32::setCoggingComp(bool enable)
 		this->torque.setCoggingComp(enable);
 }
 
+void UstepperS32::setStictionKick(float percent, uint16_t milliseconds)
+{
+	if (this->torqueReady)
+		this->torque.setStictionKick(percent, milliseconds);
+}
+
+
 bool UstepperS32::calibrateCogging(void)
 {
 	if (!this->torqueReady)

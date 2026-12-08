@@ -424,6 +424,10 @@ class UstepperS32
 	/** Enable or disable cogging feed-forward compensation. */
 	void setCoggingComp(bool enable);
 
+	/** Optional stiction-break assist: extra torque for a short time when the
+	 *  position loop is saturated and the shaft is stationary (0 = off). */
+	void setStictionKick(float percent, uint16_t milliseconds = 100);
+
 	/** Run the cogging calibration routine (motor must be unloaded). */
 	bool calibrateCogging(void);
 

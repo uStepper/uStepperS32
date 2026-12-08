@@ -215,6 +215,41 @@ void TorqueController::slowLoop(void)
 			if (calCount[idx] < 60000)
 				calCount[idx]++;
 		}
+
+		// Optional stiction-break assist: when the loop is saturated at the
+		// compliance limit, the shaft is stationary and a position error
+		// remains, briefly allow extra torque (capped by torqueLimitPct).
+		if (!calAccumulate && kickPercent > complianceLimitPct + 0.01f)
+		{
+			if (kickCooldown > 0)
+				kickCooldown--;
+
+			bool saturated = fabsf(torque) >= complianceLimitPct * 0.98f;
+			bool stationary = fabsf(posVelDegS) < 3.0f;
+			bool need = fabsf(err) > 0.2f;
+
+			if (kickTicks == 0 && kickCooldown == 0 && saturated && stationary && need)
+			{
+				kickTicks = kickMs;
+				if (kickTicks == 0)
+					kickTicks = 1;
+			}
+
+			if (kickTicks > 0)
+			{
+				float kick = (torque >= 0.0f ? 1.0f : -1.0f) * kickPercent;
+				if (fabsf(kick) > fabsf(torque))
+					torque = kick;
+				kickTicks--;
+				if (kickTicks == 0)
+					kickCooldown = 200; // 200 ms cooldown
+			}
+		}
+		else
+		{
+			kickTicks = 0;
+			kickCooldown = 0;
+		}
 	}
 	else
 	{
@@ -616,6 +651,18 @@ void TorqueController::setCoggingComp(bool enable)
 void TorqueController::setCoggingScale(float scale)
 {
 	coggingScale = scale;
+}
+
+void TorqueController::setStictionKick(float percent, uint16_t milliseconds)
+{
+	if (percent < 0.0f)
+		percent = 0.0f;
+	if (percent > 100.0f)
+		percent = 100.0f;
+	kickPercent = percent;
+	kickMs = (milliseconds == 0) ? 1 : milliseconds;
+	kickTicks = 0;
+	kickCooldown = 0;
 }
 
 void TorqueController::zeroPosition(void)

@@ -40,6 +40,7 @@ class TorqueController
 	void setPositionGains(float kp, float kd, float ki);
 	void setCoggingComp(bool enable);
 	void setCoggingScale(float scale);
+	void setStictionKick(float percent, uint16_t milliseconds);
 	void zeroPosition(void);
 	void setMaxVelAcc(float velDegPerSec, float accDegPerSec2);
 	void setRated(float ratedTorqueNm, float ratedCurrentA);
@@ -83,6 +84,11 @@ class TorqueController
 	float torqueLimitPct = 100.0f;
 	volatile float complianceLimitPct = 30.0f;
 	float coggingScale = 1.0f;
+	/** Optional stiction-break assist (0 = disabled). */
+	volatile float kickPercent = 0.0f;
+	volatile uint16_t kickMs = 100;
+	uint16_t kickTicks = 0;
+	uint16_t kickCooldown = 0;
 
 	// State
 	volatile bool running = false;

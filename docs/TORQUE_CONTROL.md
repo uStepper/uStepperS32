@@ -72,6 +72,8 @@ The sketch must call `Serial.begin()` first (the HID auto-reset needs USB CDC).
 ```
 t<pct> torque | p<deg> position | l<pct> compliance | m<pct> limit | i<pct> min current
 k<kp>,<kd>,<ki> gains | o<0|1> cogging | w<scale> cogging scale
+v<fullsteps/s> max velocity | a<fullsteps/s^2> max acceleration
+j<kick%>,<ms> stiction-break assist (0 = off)
 c calibrate cogging | z zero position | s status | r MSCNT/MSCURACT
 d register dump | g cogging table summary | q<0|1> stream | h help
 ```
@@ -83,33 +85,56 @@ Stream format (50 Hz):
 
 - HID upload works without touching reset/boot.
 - Fast loop: ~21 us typical at 20 kHz; occasional ~50 us when telemetry SPI reads run.
-- Driver registers confirmed: SpreadCycle, MRES=4, intpol=0, no faults.
+- Driver registers confirmed: SpreadCycle, MRES=4, intpol=0, no real faults.
 - Position moves (10 deg) work; P-only control leaves a load-dependent steady-state
   error (add `ki` for tighter hold; default is compliant).
-- Torque direction is correct: 10-20 % pulses move the shaft; 50 % moves reliably.
+- Speed vs torque (unloaded, cogging comp on during the sweep): monotonic, then
+  saturates at ~1250 deg/s (~208 rpm) at 12 V:
+  10 %: 890 deg/s, 20 %: 1146, 30 %: 1194, 40 %: 1260, 50-80 %: ~1250.
 - Encoder linearization calibration completes and persists in flash.
-- Cogging calibration completes (~60 s) and produces a ~5 % table; compensation is
-  available but its sign/scale still needs validation with the loaded force test.
-- **Important observation:** this unloaded motor/setup has a breakaway torque of
-  roughly 30-40 % of rated torque. Torque commands below that do not start motion;
-  at 50 % it moves. This is stiction/detent, not a control bug. Cogging feed-forward
-  can cancel the position-periodic part but not static friction. Check the magnet
-  clearance/mounting and motor bearings, and verify the current scaling with the
-  Stage B lever test.
+- Cogging calibration completes (~60 s) and produces a ~10 % table (run-to-run
+  ±5-18 %). The felt difference between `o0`/`o1` is small on this motor; `w-1`
+  was slightly better. Treat cogging compensation as experimental.
+- **Compliance finding:** with `l10` (10 % = 0.042 N.m) the shaft yields to a
+  hand/weight load but does not return after release, because the restoring
+  torque is below the static friction. `l20`/`l40` return normally. This is
+  physically correct for a torque-limited position loop: the limit must exceed
+  the return breakaway. For this motor use a compliance limit of at least
+  ~20-30 % for compliant hold/return.
+- **Optional stiction-break assist** (`j<kick%>,<ms>`, off by default): when the
+  position loop is saturated at the compliance limit, the shaft is stationary
+  and a position error remains, it briefly allows more torque (capped by the
+  safety torque limit) to break stiction, then returns to the compliance limit.
+  Measured at `l10` with a 5 deg move: no kick → 0.4 deg (stalled);
+  `j20,100` → 3.8 deg; `j40,200` → 5.5 deg (slight overshoot). Use ~20-30 % /
+  100 ms for a gentle return assist, or keep the compliance limit at 20 %+ for
+  strict torque limiting.
+- **Breakaway:** this unloaded motor/setup has a static breakaway of roughly
+  15-40 % of rated depending on angle; low torque commands can hold but not
+  start or return. Cogging feed-forward can cancel the position-periodic part
+  but not static friction.
+
+`DRV_STATUS` decoding (TMC5130): bits 0-9 `SG_RESULT` (load, 0 = stall);
+bit 15 `fsactive`; bit 24 `stallguard`; bit 25 `ot`; bit 26 `otpw`;
+bit 27 `s2ga`; bit 28 `s2gb`; bit 29 `ola`; bit 30 `olb`; bit 31 `stst`.
+`ola`/`olb` are informational and can false-trigger at standstill.
 
 ## Known limitations / next steps
 
-- Validate absolute torque and the cogging sign/scale with the loaded force test.
+- Compliance limits below the return breakaway cannot bring the shaft back.
+  Use a higher limit or implement the optional stiction-kick.
+- Cogging compensation is experimental; the table is noisy and the effect is
+  small. Validate by hand/backdrive before relying on it.
 - Tune position gains/compliance per application; integral is optional.
 - Move telemetry SPI reads out of the ISR if lower fast-loop jitter is required.
 - The encoder multi-turn zero can show an offset after the calibration sketches;
   use `z` (zeroPosition) before position tests.
 - Store the cogging table in flash if it must survive reboots (currently RAM only;
-  calibration must be re-run after power-up).
+  calibration must be re-run after flashing/power-up).
 
 ## Safety
 
 Start with a current-limited supply, low torque limits, and the motor unloaded.
-Rated torque is 0.42 N.m; a 10 cm lever gives ~4.2 N at 100 %. The driver reports
-overtemperature prewarning/shutdown (`otpw`/`ot` in `DRV_STATUS`) after long
-high-current calibration runs; let it cool between long runs.
+Rated torque is 0.42 N.m; a 10 cm lever gives ~4.2 N at 100 %. Long high-current
+runs heat the driver; let it cool and watch `otpw`/`ot` (bits 26/25).
+

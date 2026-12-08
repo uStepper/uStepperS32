@@ -34,7 +34,8 @@ static float parseFloat(const char *s)
 static void printHelp()
 {
 	Serial.println(F("t<pct> torque | p<deg> position | l<m> compliance | m<m> limit | i<m> min current"));
-	Serial.println(F("k<kp>,<kd>,<ki> gains | o<0|1> cogging | c calibrate cogging | z zero | s status | r read | q<0|1> stream"));
+	Serial.println(F("k<kp>,<kd>,<ki> gains | o<0|1> cogging | w<scale> cogging sign | v<fullsteps/s> max vel | a<fullsteps/s2> max acc"));
+	Serial.println(F("j<kick%>,<ms> stiction break | c calibrate cogging | z zero | s status | r read | d regs | g table | q<0|1> stream"));
 }
 
 static void printStatus()
@@ -102,6 +103,20 @@ static void handleLine(char *s)
 	case 'w':
 		stepper.torque.setCoggingScale(parseFloat(s));
 		break;
+	case 'v':
+		stepper.setMaxVelocity(parseFloat(s));
+		break;
+	case 'a':
+		stepper.setMaxAcceleration(parseFloat(s));
+		break;
+	case 'j':
+	{
+		char *p = strchr(s, ',');
+		float pct = parseFloat(s);
+		uint16_t ms = p ? (uint16_t)parseFloat(p + 1) : 100;
+		stepper.setStictionKick(pct, ms);
+		break;
+	}
 	case 'c':
 		Serial.println(F("cogging calibration started (unloaded)..."));
 		Serial.println(stepper.calibrateCogging() ? F("cogging calibration OK") : F("cogging calibration FAILED"));
