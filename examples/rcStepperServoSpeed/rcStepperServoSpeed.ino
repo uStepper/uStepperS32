@@ -59,6 +59,7 @@ uint8_t k = 1;
 int16_t velFilt;
 
 void setup(void){
+  Serial.begin(115200);                       // USB CDC, needed for automatic HID upload
   stepper.setup();    						//Initialize uStepper S32
   stepper.checkOrientation(30.0);       	//Check orientation of motor connector with +/- 30 microsteps movement
   pinMode(3,INPUT_PULLUP);    				//Hardware interrupt input on D3 with pull-up

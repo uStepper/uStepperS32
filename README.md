@@ -9,17 +9,35 @@ For more information, visit www.ustepper.com
 
 **Follow this after completing the installation section further down.**
 
-Since uStepper S32 uses an STM32 MCU the procedure for programming involves some specific steps.
+uStepper S32 boards are programmed with the built-in STM32 HID bootloader, so
+uploading works directly from the Arduino IDE without touching the
+"boot" and "reset" switches:
 
-When programming attach your uStepper S32 board to your PC and verify it shows up under "port" in the tools menu.
-Load your program and compile it.
- 
-Once error free do as follows:
+ 1. Attach the uStepper S32 to your PC and select it under **Tools -> Port**
+    (it enumerates as a USB CDC serial port).
+ 2. Under **Tools -> Upload method** select **"HID Bootloader 2.2"**.
+ 3. Compile and press **Upload**.
+
+Notes:
+ - Your sketch must initialize the USB CDC port (`Serial.begin(...)`) for the
+   upload to reset the board into the bootloader automatically. With the
+   uStepper STM32 board package `Serial` is the USB CDC port; UART6 is
+   available as `Serial6` and UART2 as `Serial2`.
+ - If a sketch never initializes USB CDC, uploading still works, but you may
+   have to press the **reset** switch once when the upload starts.
+ - Boards still running the original ST DFU-only firmware must be provisioned
+   with the HID bootloader once. See the `extras/hid_bootloader` folder of the
+   [uStepperSTM32Hardware](https://github.com/uStepper/uStepperSTM32Hardware)
+   repository for the binary and flashing instructions.
+ - Recovery: holding **boot** and pressing **reset** always enters the ST ROM
+   DFU bootloader, so a board can be recovered with
+   **"STM32CubeProgrammer (DFU)"**.
+
+Older/unprovisioned boards (STM32CubeProgrammer DFU method):
  - Press and hold down the "boot" switch.
  - Press the "reset" switch and release it again and then.
  - Release the "boot" switch.
-
-Now press upload in the Arduino IDE and the program will upload.
+ - Press upload in the Arduino IDE.
 
 ## Installation
 

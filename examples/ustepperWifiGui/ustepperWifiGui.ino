@@ -28,7 +28,7 @@ void setup()
 {
 
 	UARTPORT.begin(115200);
-	// DEBUGPORT.begin(115200);
+	DEBUGPORT.begin(115200); // USB CDC, needed for automatic HID upload
 
 	stepper.setup(CLOSEDLOOP, 200);
 	stepper.disableClosedLoop();
