@@ -46,6 +46,40 @@ stepper.calibrateEncoder(30);               // run in NORMAL mode only (separate
 `moveAngle()`, `moveToAngle()` and `moveSteps()` are routed through the torque
 controller in `TORQUE` mode. `getMotorState()` uses a 1 degree position window.
 
+## Spring/damper behavior
+
+Compliant position mode is already a spring/damper:
+
+```
+torque = Kp * (reference - position) - Kd * velocity + Ki * integral
+```
+
+clamped to the compliance torque limit. `Kp` is the spring stiffness, `Kd` the
+damping, and `Ki` removes the friction deadband so the shaft returns to the
+reference instead of stopping where `Kp*error` equals friction.
+
+Recommended starting point for the 0.42 N.m motor (unloaded/lightly loaded):
+
+```
+l30                 # compliance limit 30 % = 0.126 N.m
+k5,0.3,0.5          # Kp=5 %/deg, Kd=0.3 %/(deg/s), Ki=0.5
+j40,100             # stiction-break kick (must be above the compliance limit)
+p0
+```
+
+- Linear spring range: `error < limit/Kp` (with the values above, about 6 deg);
+  beyond that the spring saturates at the compliance limit and yields.
+- If it stops short or returns slowly: increase `l` to 40, `ki` to 1.0, or the
+  kick to 50. If it overshoots/oscillates: increase `kd` (0.3 -> 0.5) or reduce
+  `ki`.
+- Pure spring/damper without integral: `k5,0.3,0`. With friction it may stop
+  slightly short; the kick handles larger displacements.
+- The stiction kick only fires when the position loop is saturated at the
+  compliance limit and the shaft is stationary. For small displacements the
+  integral term does the return.
+- If the compliance limit is below breakaway, no PID tuning can return it; the
+  spring is simply weaker than friction. Raise the limit or use the kick.
+
 ## Examples
 
 | Example | What it demonstrates |
