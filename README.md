@@ -80,6 +80,13 @@ Dropin feature is currently in beta version, and therefore has a few quirks:
 - the CLI interface in serial monitor works to change the different settings while running, however it is currently not possible to store the settings persistently during power cycles. so right now, the PID values found during tuning using the CLI needs to be added to the dropin sketch and reuploaded to be persistent between power cycles.
 
 ## Change Log
+Version 1.2.0:
+	- Added encoder-based torque and compliant position control (TORQUE mode)
+	- Added encoder linearization calibration with flash storage
+	- Added motor/response tuning helpers and simplified torque examples
+	- Added HID bootloader upload documentation and USB CDC initialization
+	- Fixed encoder-to-step conversion for 400 full-step motors
+
 Version 1.1.0:	
 	- Added dropin feature (beta version)
 	- Added robotarm implementation and example
