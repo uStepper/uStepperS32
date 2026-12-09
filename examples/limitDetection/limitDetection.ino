@@ -1,39 +1,27 @@
-/********************************************************************************************
-* 	    	File:  limitDetection.ino                                                         *
-*		Version:    2.3.0                                          						    *
-*      	Date: 		October 7th, 2023  	                                    			*
-*       Author:  Thomas Hørring Olsen                                                       *
-*  Description:  Limit Detection Example Sketch!                                            *
-*                This example demonstrates how the library can be used to detect hard       *
-*                limits in an application, without the use of mechanical endstop switches.  *
-*                Stallguard is very sensitive and provides seamless stall detection when 	  *
-*				         tuned for the application. It is dependent on speed, current setting		    *
-*				         and load conditions amongst others. The encoder stall detection is 		    *
-*				         unaffected by most of these but can be a bit less sensitive.				        *
-*                                                                                           *
-* For more information, check out the documentation:                                        *
-*                       http://ustepper.com/docs/usteppers/html/index.html                  *
-*                                                                                           *
-*  Note.......:  Place the stepper motor on a solid surface where it cannot harm anyone     *
-*                during the test.                                                           *
-*                                                                                           *
-*********************************************************************************************
-*	(C) 2023                                                                                  *
-*                                                                                           *
-*	uStepper ApS                                                                              *
-*	www.ustepper.com                                                                          *
-*	administration@ustepper.com                                                               *
-*                                                                                           *
-*	The code contained in this file is released under the following open source license:      *
-*                                                                                           *
-*			Creative Commons Attribution-NonCommercial-ShareAlike 4.0 International               *
-*                                                                                           *
-* 	The code in this file is provided without warranty of any kind - use at own risk!       *
-* 	neither uStepper ApS nor the author, can be held responsible for any damage             *
-* 	caused by the use of the code contained in this file !                                  *
-*                                                                                           *
-*                                                                                           *
-********************************************************************************************/
+/**
+ * uStepper S32 - Limit detection with Stallguard
+ *
+ * Detects hard limits without endstop switches. The motor moves to each end
+ * and uses Stallguard to stop at the load; the rail length is printed.
+ *
+ * Safety: place the motor on a solid surface where it cannot harm anyone
+ * during the test.
+ *
+ * Note: Stallguard is very sensitive and depends on speed, current and load;
+ * encoder stall detection is less sensitive but more independent of those
+ * conditions.
+ *
+ * Version: 2.3.0
+ * Author:  Thomas H. Olsen
+ *
+ * Documentation:
+ *   http://ustepper.com/docs/usteppers/html/index.html
+ *
+ * (C) 2023 uStepper ApS - www.ustepper.com - administration@ustepper.com
+ * Released under Creative Commons Attribution-NonCommercial-ShareAlike 4.0
+ * International. Provided without warranty; use at your own risk. uStepper
+ * ApS and the author are not liable for any damage caused by this code.
+ */
 
 #include <UstepperS32.h>
 UstepperS32 stepper;

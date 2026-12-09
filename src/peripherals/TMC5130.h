@@ -20,6 +20,7 @@ enum TMC5130OperationModes
 class TMC5130
 {
 	friend class UstepperS32;
+	friend class TorqueController;
   public:
 	TMC5130();
 	/**
@@ -167,7 +168,58 @@ class TMC5130
 	volatile int32_t xActual = 0;
 
 	void setRPM(float rpm);
-	
+
+	/**
+	 * @brief		Configure the driver for STEP/DIR torque control mode.
+	 *
+	 *				Enables SD_MODE while keeping SPI mode, selects SpreadCycle,
+	 *				sets the step input microstep resolution (MRES), disables
+	 *				CoolStep/StallGuard and MicroPlyer interpolation.
+	 *
+	 * @param[in]	mres - microstep resolution code (0 = 256, 4 = 16, ...)
+	 */
+	void configureStepDir(uint8_t mres = 4);
+
+	/**
+	 * @brief		Set run and hold current to the same IRUN level (0..31).
+	 */
+	void setIRUN(uint8_t irun);
+
+	/**
+	 * @brief		Set the standstill power-down delay register.
+	 */
+	void setTPOWERDOWN(uint8_t value);
+
+	/**
+	 * @brief		Read the current microstep table position (MSCNT, 0..1023).
+	 */
+	uint16_t readMSCNT(void);
+
+	/**
+	 * @brief		Read the actual coil currents (MSCURACT raw value).
+	 */
+	int32_t readMSCURACT(void);
+
+	/**
+	 * @brief		Signed coil current A from MSCURACT (internal units).
+	 */
+	int16_t getMSCURACT_A(void);
+
+	/**
+	 * @brief		Signed coil current B from MSCURACT (internal units).
+	 */
+	int16_t getMSCURACT_B(void);
+
+	/**
+	 * @brief		Write the driver position counter (XACTUAL).
+	 */
+	void setPositionCounter(int32_t value);
+
+	/**
+	 * @brief		Enable or disable the driver outputs (EN pin, active low).
+	 */
+	void enableDriver(bool enable);
+
   private:
 	/**
 		 * @brief		Writes the current setting registers of the motor driver  

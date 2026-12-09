@@ -1,12 +1,12 @@
 /**
  * Encoder Calibration Example for uStepperS32
- * 
+ *
  * This sketch demonstrates the encoder linearization/calibration feature.
  * The motor steps through 512 positions while recording encoder readings,
  * building a lookup table that corrects for non-linearities in the magnetic
  * encoder. The calibration data is stored in flash and automatically loaded
  * on subsequent boots.
- * 
+ *
  * Usage:
  *   1. Upload this sketch
  *   2. Open Serial Monitor at 115200 baud
@@ -14,7 +14,7 @@
  *   4. Send 'e' to erase stored calibration
  *   5. Send 's' to check calibration status
  *   6. Send 'r' to read current encoder angle (shows effect of linearization)
- * 
+ *
  * After calibration, all encoder readings in the library are automatically
  * linearized using the stored lookup table.
  */

@@ -1,37 +1,23 @@
-/********************************************************************************************
-* 	    	File:  gyroBalance.ino                                                            *
-*		      Version:    2.3.0                                          						            *
-*      	  Date: 	 October 7th, 2023  	                                    			          *
-*         Author:  Mogens Groth Nicolaisen                                                        *
-*         Description:  Gyro Example Sketch!                                                *
-*                Requires uStepper Gyro Shield !                                            *
-*                This example demonstrates the use of a gyro/accelerometer for feedback to  *
-*                the uStepper.                                                              * 
-*                                                                                           *
-*                The MPU6050 src files are derivatives from the TinyMPU6050 library         *
-*                 - licensing info is found in "LICENSE_TinyMPU6050"                        *
-*                                                                                           *
-* For more information, check out the documentation:                                        *
-*    http://ustepper.com/docs/usteppers/html/index.html                                     *
-*                                                                                           *
-*                                                                                           *
-*********************************************************************************************
-*	(C) 2023                                                                                  *
-*                                                                                           *
-*	uStepper ApS                                                                              *
-*	www.ustepper.com                                                                          *
-*	administration@ustepper.com                                                               *
-*                                                                                           *
-*	The code contained in this file is released under the following open source license:      *
-*                                                                                           *
-*			Creative Commons Attribution-NonCommercial-ShareAlike 4.0 International               *
-*                                                                                           *
-* 	The code in this file is provided without warranty of any kind - use at own risk!       *
-* 	neither uStepper ApS nor the author, can be held responsible for any damage             *
-* 	caused by the use of the code contained in this file !                                  *
-*                                                                                           *
-*                                                                                           *
-********************************************************************************************/
+/**
+ * uStepper S32 - Gyro balance
+ *
+ * Uses a gyro/accelerometer (uStepper Gyro Shield) as feedback for the
+ * closed-loop controller.
+ *
+ * The MPU6050 sources are derived from the TinyMPU6050 library; see
+ * LICENSE_TinyMPU6050.
+ *
+ * Version: 2.3.0
+ * Author:  Mogens Groth Nicolaisen
+ *
+ * Documentation:
+ *   http://ustepper.com/docs/usteppers/html/index.html
+ *
+ * (C) 2023 uStepper ApS - www.ustepper.com - administration@ustepper.com
+ * Released under Creative Commons Attribution-NonCommercial-ShareAlike 4.0
+ * International. Provided without warranty; use at your own risk. uStepper
+ * ApS and the author are not liable for any damage caused by this code.
+ */
 
 #include <UstepperS32.h>
 UstepperS32 stepper;

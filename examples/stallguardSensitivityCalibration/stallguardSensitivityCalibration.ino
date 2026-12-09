@@ -1,45 +1,25 @@
-/********************************************************************************************
-*         File:  stallguardSensitivityCalibration.ino                                       *
-*      Version:  1.0.0                                                                      *
-*         Date:  October 7th, 2023                                                           *
-*       Author:  Mogens Groth Nicolaisen                                                    *
-*  Description:  This example helps tuning Stallguard sensitivity.                          *
-*                The for-loop applies six different velocities and finds the sensitivty     *                       
-*                that matches for Stallguard.                                               *
-*                Stallguard is very sensitive and provides seamless stall detection when    *
-*                tuned for the application. It is dependent on speed, current setting       *
-*                and load conditions amongst others. The encoder stall detection is         *
-*                unaffected by most of these but can be a bit less sensitive.               *
-*                                                                                           *
-* For more information, check out the documentation:                                        *
-*    http://ustepper.com/docs/usteppers/html/index.html                                     *
-*                                                                                           *
-*                                                                                           *
-*********************************************************************************************
-* (C) 2023                                                                                  *
-*                                                                                           *
-* uStepper ApS                                                                              *
-* www.ustepper.com                                                                          *
-* administration@ustepper.com                                                               *
-*                                                                                           *
-* The code contained in this file is released under the following open source license:      *
-*                                                                                           *
-*     Creative Commons Attribution-NonCommercial-ShareAlike 4.0 International               *
-*                                                                                           *
-*   The code in this file is provided without warranty of any kind - use at own risk!       *
-*   neither uStepper ApS nor the author, can be held responsible for any damage             *
-*   caused by the use of the code contained in this file !                                  *
-*                                                                                           *
-*                                                                                           *
-********************************************************************************************/
-
-/*
-*      Stallguard Sensitivity Calibration Sketch!   
-*
-* This example helps tuning Stallguard sensitivity.
-* For more information, check out the documentation:
-* http://ustepper.com/docs/usteppers/html/index.html
-*/           
+/**
+ * uStepper S32 - Stallguard sensitivity calibration
+ *
+ * Runs through six speeds (25..150 RPM) and searches the Stallguard
+ * threshold that just detects a stall at each speed. Use the printed value
+ * in your application.
+ *
+ * Note: Stallguard is very sensitive and depends on speed, current and load;
+ * encoder stall detection is less sensitive but more independent of those
+ * conditions.
+ *
+ * Version: 1.0.0
+ * Author:  Mogens Groth Nicolaisen
+ *
+ * Documentation:
+ *   http://ustepper.com/docs/usteppers/html/index.html
+ *
+ * (C) 2023 uStepper ApS - www.ustepper.com - administration@ustepper.com
+ * Released under Creative Commons Attribution-NonCommercial-ShareAlike 4.0
+ * International. Provided without warranty; use at your own risk. uStepper
+ * ApS and the author are not liable for any damage caused by this code.
+ */
 
 #include <UstepperS32.h>
 

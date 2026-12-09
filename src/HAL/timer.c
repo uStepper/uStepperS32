@@ -1,6 +1,8 @@
 
 #include "timer.h"
 
+extern uint32_t SystemCoreClock;
+
 /**
   * @brief TIM2 Initialization Function
   * @param None
@@ -44,6 +46,23 @@ void mainTimerStart()
 {
 	TIM4->CNT = 0;
 	TIM4->CR1 |= 0x0001;
+}
+
+void mainTimerSetFrequency(uint32_t hz)
+{
+	if (hz == 0)
+	{
+		return;
+	}
+
+	uint32_t arr = SystemCoreClock / hz;
+	if (arr < 2)
+	{
+		arr = 2;
+	}
+
+	LL_TIM_SetAutoReload(TIM4, arr - 1);
+	LL_TIM_GenerateEvent_UPDATE(TIM4);
 }
 
 /**

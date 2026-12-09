@@ -1,48 +1,27 @@
-/********************************************************************************************
-*         File:  rcStepperServoPosition.ino                                                 *
-*      Version:  1.0.0                                                                      *
-*         Date:  October 7th, 2023                                                          *
-*       Author:  Mogens Groth Nicolaisen                                                    *
-*  Description:  Example sketch for control of stepper using an RC radio!                   *         
-*                This example demonstrates the use of uStepper S32 as an RC servo           *
-*                taking input from an RC receiver and performing closed loop motion.        *
-*                Set the desired max and min position, acceleration and speed.              *
-*                The example requires the user to give a low signal (hold the transmitter   * 
-*                stick low for 1 second followed by moving it to the highest positon        *
-*                for a second to calibrate the movement range.                              *
-*                                                                                           *
-*  Pin connections:                                                                         *
-* -----------------------------                                                             *
-* | Controller | uStepper S32    |                                                          *
-* |----------------------------|                                                            *
-* | Signal   |    D3     |                                                                  *
-* | GND      |    GND    |                                                                  *
-* | 5V       |    5V     | <- This is only neded if you do not have a supply for your       *
-*                             receiver - ONLY add one 5V connection to your receiver !!     *
-* ------------------------------                                                            *
-*                                                                                           *
-*                                                                                           *
-* For more information, check out the documentation:                                        *
-*    http://ustepper.com/docs/usteppers/html/index.html                                     *
-*                                                                                           *
-*                                                                                           *
-*********************************************************************************************
-* (C) 2023                                                                                  *
-*                                                                                           *
-* uStepper ApS                                                                              *
-* www.ustepper.com                                                                          *
-* administration@ustepper.com                                                               *
-*                                                                                           *
-* The code contained in this file is released under the following open source license:      *
-*                                                                                           *
-*     Creative Commons Attribution-NonCommercial-ShareAlike 4.0 International               *
-*                                                                                           *
-*   The code in this file is provided without warranty of any kind - use at own risk!       *
-*   neither uStepper ApS nor the author, can be held responsible for any damage             *
-*   caused by the use of the code contained in this file !                                  *
-*                                                                                           *
-*                                                                                           *
-********************************************************************************************/
+/**
+ * uStepper S32 - RC servo, position
+ *
+ * Uses an RC receiver to command closed-loop shaft position. At startup,
+ * hold the transmitter stick low for one second, then move it to the highest
+ * position for one second to calibrate the range. The PC4 LED shows the
+ * calibration state.
+ *
+ * Wiring:
+ *   RC signal -> D3
+ *   RC GND    -> GND
+ *   RC 5V     -> 5V only if the receiver has no separate supply
+ *
+ * Version: 1.0.0
+ * Author:  Mogens Groth Nicolaisen
+ *
+ * Documentation:
+ *   http://ustepper.com/docs/usteppers/html/index.html
+ *
+ * (C) 2023 uStepper ApS - www.ustepper.com - administration@ustepper.com
+ * Released under Creative Commons Attribution-NonCommercial-ShareAlike 4.0
+ * International. Provided without warranty; use at your own risk. uStepper
+ * ApS and the author are not liable for any damage caused by this code.
+ */
 
 #include <UstepperS32.h>
 

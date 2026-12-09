@@ -10,8 +10,7 @@ TLE5012B::TLE5012B() : spiHandle(
 						   ENCODERCS,
 						   SPI3),
 					   velocityEstimator(MAINTIMERINTERRUPTPERIOD),
-					   semaphore(),
-					   calibration(nullptr)
+					   semaphore()
 {
 }
 
@@ -90,10 +89,10 @@ bool TLE5012B::sample()
 		return false;
 	}
 
-	// Apply encoder linearization if calibration is available
-	if (calibration && calibration->isReady())
+	// Apply encoder linearization (if a valid table is attached) to the raw angle
+	if (this->calibration != nullptr && this->calibration->isReady())
 	{
-		newAngle = (uint16_t)calibration->linearize(newAngle);
+		newAngle = (uint16_t)this->calibration->linearize(newAngle);
 	}
 
 	newAngle -= this->encoderOffset;
@@ -231,10 +230,9 @@ bool TLE5012B::detectMagnet(void)
 {
 	return true;
 }
-
 uint16_t TLE5012B::readAngleAbsolute(void)
 {
-	// Read raw SPI angle — no offset subtraction, no linearization
+	// Read raw SPI angle without offset subtraction or linearization.
 	uint16_t raw;
 	spiHandle.csReset();
 	sendCommand(0x1, 0x0, 0x0, 0x02, 0x0);

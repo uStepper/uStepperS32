@@ -8,7 +8,7 @@
 #include "utils/semaphore.h"
 #include "../callbacks.h"
 
-class EncoderCalibration;  // Forward declaration
+class EncoderCalibration; // Forward declaration
 
 #define ANGLETOENCODERRAW 32768.0 / 360.0 /**< Constant to convert angle to raw encoder data */
 #define CONVERTENCODERRAWTOANGLE(x) ((360.0 / 32768.0) * (float)x)
@@ -35,14 +35,12 @@ class TLE5012B
 	bool detectMagnet(void);
 
 	/**
-	 * @brief Read absolute raw encoder angle (no offset, no linearization).
-	 *        Used during calibration routine.
+	 * @brief Read the absolute raw encoder angle over SPI (no offset, no linearization).
 	 */
 	uint16_t readAngleAbsolute(void);
 
 	/**
-	 * @brief Set the calibration data pointer for runtime linearization.
-	 *        When set, sample() applies linearization to raw readings.
+	 * @brief Attach an encoder linearization table (may be nullptr).
 	 */
 	void setCalibration(EncoderCalibration *cal);
 
@@ -67,9 +65,9 @@ class TLE5012B
 	int16_t readSpeed();
 	VelocityEstimator velocityEstimator;
 	Semaphore semaphore;
-	/** Pointer to calibration data for linearization (null = no linearization) */
-	EncoderCalibration *calibration;
+	EncoderCalibration *calibration = nullptr;
 	friend void mainTimerCallback();
+	friend class TorqueController;
 	/** Encoder stall detect counter - Delay start of the stalldetect to let the encoder velocity filter initialize properly */
 	volatile uint16_t startDelay = 0;
 	/** Encoder stall detect counter - Counter for number of consecutive samples that must show a stall */

@@ -1,3 +1,13 @@
+/**
+ * uStepper S32 - Modbus RTU slave
+ *
+ * Enables Modbus RTU with slave ID 1 at 500000 baud and services requests in
+ * loop(). Use with a Modbus master or the modbusMasterBounce example.
+ *
+ * Documentation:
+ *   https://github.com/uStepper/uStepperS32/blob/modbusfeature/docs/ModbusUtilitiesDocumentation.md
+ */
+
 #include <UstepperS32.h>
 
 UstepperS32 stepper;

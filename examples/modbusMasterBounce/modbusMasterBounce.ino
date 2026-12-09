@@ -1,41 +1,27 @@
-/********************************************************************************************
-*       File:    modbusMasterBounce.ino                                                   *
-*       Version: 2.3.0                                                                      *
-*       Date:    October 11th, 2025                                                         *
-*       Author:  Mogens Groth Nicolaisen                                                    *
-*                                                                                           *
-*  Description:  Modbus master example sketch for exercising a uStepper S32 stepper motor   *
-*                via Modbus RTU. Sends relative angle commands and prints encoder feedback  *
-*                to the serial monitor.                                                     *
-*                                                                                           *
-*                This sketch replaces direct control with Modbus register writes and reads, *
-*                enabling integration with Modbus-based automation systems.                 *
-*                                                                                           *
-*  Library Dependencies:                                                                    *
-*    - ModbusMaster by Doc Walker                                                           *
-*      https://github.com/4-20ma/ModbusMaster                                               *
-*      Install via Arduino Library Manager or manually from GitHub                         *
-*                                                                                           *
-*    - RS485 transceiver (e.g., MAX485) required for physical Modbus RTU communication      *
-*                                                                                           *
-*  For more information, check out the documentation:                                       *
-*    https://github.com/uStepper/uStepperS32/blob/modbusfeature/docs/ModbusUtilitiesDocumentation.md *
-*                                                                                           *
-*********************************************************************************************
-*   (C) 2025                                                                                 *
-*                                                                                           *
-*   uStepper ApS                                                                             *
-*   www.ustepper.com                                                                         *
-*   administration@ustepper.com                                                              *
-*                                                                                           *
-*   The code contained in this file is released under the following open source license:     *
-*                                                                                           *
-*       Creative Commons Attribution-NonCommercial-ShareAlike 4.0 International              *
-*                                                                                           *
-*   The code in this file is provided without warranty of any kind – use at own risk!        *
-*   Neither uStepper ApS nor the author can be held responsible for any damage               *
-*   caused by the use of the code contained in this file!                                    *
-********************************************************************************************/
+/**
+ * uStepper S32 - Modbus master bounce
+ *
+ * Drives a uStepper S32 over Modbus RTU as a master: sends relative angle
+ * commands and prints encoder feedback. Shows the register writes and reads
+ * needed for a Modbus-based automation integration.
+ *
+ * Requires:
+ *   - ModbusMaster by Doc Walker
+ *     https://github.com/4-20ma/ModbusMaster
+ *   - RS485 transceiver (for example MAX485)
+ *
+ * Documentation:
+ *   https://github.com/uStepper/uStepperS32/blob/modbusfeature/docs/ModbusUtilitiesDocumentation.md
+ *
+ * Version: 2.3.0
+ * Author:  Mogens Groth Nicolaisen
+ *
+ * (C) 2025 uStepper ApS - www.ustepper.com - administration@ustepper.com
+ * Released under Creative Commons Attribution-NonCommercial-ShareAlike 4.0
+ * International. Provided without warranty; use at your own risk. uStepper
+ * ApS and the author are not liable for any damage caused by this code.
+ */
+
 #include <ModbusMaster.h>
 
 // Modbus slave ID
