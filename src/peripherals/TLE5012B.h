@@ -13,7 +13,8 @@ class EncoderCalibration;  // Forward declaration
 #define ANGLETOENCODERRAW 32768.0 / 360.0 /**< Constant to convert angle to raw encoder data */
 #define CONVERTENCODERRAWTOANGLE(x) ((360.0 / 32768.0) * (float)x)
 #define CONVERTENCODERANGLETORAW(x) ((uint16_t)(x * (32768.0 / 360.0)))
-#define ENCODERRAWTOSTEP(x) (x*200.0) * (1.0/32768.0)		/**< Constant to convert raw encoder data to 1/256th steps*/
+#define ENCODERRAWTOSTEP(x) (x*200.0) * (1.0/32768.0)		/**< Legacy: assumes 200 full steps */
+#define ENCODERRAWTOSTEPS(x, fullSteps) ((float)(x) * (float)(fullSteps) * (1.0/32768.0))	/**< Raw encoder counts to microsteps */
 #define ENCODERRAWTOREVOLUTIONS 60.0 * (1.0 / 32768.0) /**< Constant to convert raw encoder data to revolutions */
 #define ANGULARUPDATESPEED 42.7		//microseconds
 

@@ -209,7 +209,8 @@ int32_t TLE5012B::getAngleMovedRaw(bool filtered)
 float TLE5012B::getSpeed(uint32_t stepSize)
 {
 	//float temp;
-	return ENCODERRAWTOSTEP((float)stepSize) * this->velocityEstimator.getVelocityEstimation();
+	uint16_t fullSteps = (ptr != nullptr) ? ptr->fullSteps : 200;
+	return ENCODERRAWTOSTEPS((float)stepSize, fullSteps) * this->velocityEstimator.getVelocityEstimation();
 	/*temp = (float)this->speed;
 	temp *= (0.5 * 23419.2037470726 * 0.010986328125 * 142.22222222222);
 
