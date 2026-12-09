@@ -2,7 +2,7 @@
 * 	 	File: 		uStepperS.cpp															*
 *		Version:    2.3.0                                          						    *
 *      	Date: 		December 27th, 2021  	                                    			*
-*      	Authors: 	Thomas H√∏rring Olsen                                   					*
+*      	Authors: 	Thomas H?©rring Olsen                                   					*
 *					Emil Jacobsen															*
 *                                                   										*
 *********************************************************************************************
@@ -28,7 +28,7 @@
 *
 *             This file contains class and function implementations for the library.
 *
-* @author     Thomas H√∏rring Olsen (thomas@ustepper.com)
+* @author     Thomas H?©rring Olsen (thomas@ustepper.com)
 */
 #include <UstepperS32.h>
 Callbacks_t callbacks = {
@@ -773,52 +773,62 @@ uint16_t UstepperS32::getMSCNT(void)
 	return this->torqueReady ? this->torque.getMSCNT() : 0;
 }
 
-// ===================== Encoder linearization calibration =====================
+// ========== Encoder Calibration Implementation ==========
 
 bool UstepperS32::calibrateEncoder(uint8_t current)
 {
-	// This routine uses the internal ramp generator, so it must not run in TORQUE mode.
 	if (this->mode == TORQUE)
-	{
 		return false;
-	}
 
+	// Disable PID and any motion
 	bool wasPidEnabled = !this->pidDisabled;
 	uint8_t prevMode = this->mode;
 	this->disablePid();
 	this->stop(HARD);
 	delay(500);
 
+	// Pause main timer to prevent interference with calibration sampling
 	mainTimerPause();
 
+	// Set calibration current
 	this->setCurrent((double)current);
 
+	// Microsteps per full revolution
 	int32_t stepsPerRev = (int32_t)this->fullSteps * (int32_t)this->microSteps;
+	// Bin size in encoder counts
 	const int32_t binSize = ENCODER_COUNTS_PER_REV / CALIBRATION_TABLE_SIZE; // 64
+	// Half the revolutions in each direction
 	const int32_t revsPerDir = CALIBRATION_NUM_REVOLUTIONS / 2;
 
+	// Accumulator arrays for error averaging
 	int32_t errorSum[CALIBRATION_TABLE_SIZE];
 	uint16_t errorCount[CALIBRATION_TABLE_SIZE];
 	memset(errorSum, 0, sizeof(errorSum));
 	memset(errorCount, 0, sizeof(errorCount));
 
+	// Zero the driver position counter
 	this->driver.writeRegister(XACTUAL, 0);
 	this->driver.writeRegister(XTARGET, 0);
 	delay(200);
 
-	uint32_t calVelocity = 10000;
+	uint32_t calVelocity = 5000;
 	this->driver.setAcceleration(500);
 	this->driver.setDeceleration(500);
+
+	Serial.println(F("Calibration: bidirectional constant-speed sampling"));
+	Serial.print(F("  Revolutions per direction: "));
+	Serial.println(revsPerDir);
 
 	uint32_t totalSamples = 0;
 	uint32_t startTime = millis();
 
-	// Forward pass
+	// ===== FORWARD PASS =====
+	Serial.println(F("  Forward pass..."));
 	this->driver.writeRegister(XACTUAL, 0);
 	delay(100);
 	this->driver.setVelocity(calVelocity);
 	this->driver.setRampMode(VELOCITY_MODE_POS);
-	delay(2000);
+	delay(2000);  // reach steady speed
 
 	while (true)
 	{
@@ -830,6 +840,7 @@ bool UstepperS32::calibrateEncoder(uint8_t current)
 
 		if (millis() - startTime > 180000UL)
 		{
+			Serial.println(F("  Timeout!"));
 			this->driver.setVelocity(0);
 			delay(500);
 			mainTimerStart();
@@ -837,36 +848,50 @@ bool UstepperS32::calibrateEncoder(uint8_t current)
 		}
 
 		int32_t posInRev = xactual % stepsPerRev;
-		if (posInRev < 0)
-			posInRev += stepsPerRev;
+		if (posInRev < 0) posInRev += stepsPerRev;
 		int32_t expectedEnc = (int32_t)((int64_t)posInRev * ENCODER_COUNTS_PER_REV / stepsPerRev);
 
 		int32_t error = (int32_t)encRaw - expectedEnc;
-		if (error > ENCODER_COUNTS_PER_REV / 2)
-			error -= ENCODER_COUNTS_PER_REV;
-		if (error < -ENCODER_COUNTS_PER_REV / 2)
-			error += ENCODER_COUNTS_PER_REV;
+		if (error > ENCODER_COUNTS_PER_REV / 2) error -= ENCODER_COUNTS_PER_REV;
+		if (error < -ENCODER_COUNTS_PER_REV / 2) error += ENCODER_COUNTS_PER_REV;
 
 		uint16_t bin = (uint16_t)(expectedEnc / binSize);
-		if (bin >= CALIBRATION_TABLE_SIZE)
-			bin = CALIBRATION_TABLE_SIZE - 1;
+		if (bin >= CALIBRATION_TABLE_SIZE) bin = CALIBRATION_TABLE_SIZE - 1;
 
 		errorSum[bin] += error;
-		if (errorCount[bin] < 60000)
-			errorCount[bin]++;
+		errorCount[bin]++;
 		totalSamples++;
 
 		delayMicroseconds(1000);
+
+		if ((totalSamples & 0x7FF) == 0)
+		{
+			int32_t rev100 = (int32_t)((int64_t)xactual * 100 / stepsPerRev);
+			Serial.print(F("  Fwd "));
+			Serial.print(rev100 / 100);
+			Serial.print('.');
+			Serial.print(rev100 % 100);
+			Serial.print('/');
+			Serial.print(revsPerDir);
+			Serial.print(F("  samples="));
+			Serial.println(totalSamples);
+		}
 	}
 
+	// Stop and let motor settle before reversing
 	this->driver.setVelocity(0);
 	delay(2000);
 
-	// Reverse pass
+	Serial.print(F("  Forward samples: "));
+	Serial.println(totalSamples);
+
+	// ===== REVERSE PASS =====
+	Serial.println(F("  Reverse pass..."));
+	// Record starting position for reverse tracking
 	int32_t reverseStart = this->driver.readRegister(XACTUAL);
 	this->driver.setVelocity(calVelocity);
 	this->driver.writeRegister(RAMPMODE, VELOCITY_MODE_NEG);
-	delay(2000);
+	delay(2000);  // reach steady speed
 
 	uint32_t revSamples = 0;
 	while (true)
@@ -874,45 +899,61 @@ bool UstepperS32::calibrateEncoder(uint8_t current)
 		int32_t xactual = this->driver.readRegister(XACTUAL);
 		uint16_t encRaw = this->encoder.readAngleAbsolute();
 
+		// Motor moves in negative direction; check distance traveled
 		int32_t traveled = reverseStart - xactual;
 		if (traveled >= stepsPerRev * revsPerDir)
 			break;
 
 		if (millis() - startTime > 180000UL)
 		{
+			Serial.println(F("  Timeout!"));
 			this->driver.setVelocity(0);
 			delay(500);
 			mainTimerStart();
 			return false;
 		}
 
+		// For reverse, position within revolution (keep positive)
 		int32_t posInRev = xactual % stepsPerRev;
-		if (posInRev < 0)
-			posInRev += stepsPerRev;
+		if (posInRev < 0) posInRev += stepsPerRev;
 		int32_t expectedEnc = (int32_t)((int64_t)posInRev * ENCODER_COUNTS_PER_REV / stepsPerRev);
 
 		int32_t error = (int32_t)encRaw - expectedEnc;
-		if (error > ENCODER_COUNTS_PER_REV / 2)
-			error -= ENCODER_COUNTS_PER_REV;
-		if (error < -ENCODER_COUNTS_PER_REV / 2)
-			error += ENCODER_COUNTS_PER_REV;
+		if (error > ENCODER_COUNTS_PER_REV / 2) error -= ENCODER_COUNTS_PER_REV;
+		if (error < -ENCODER_COUNTS_PER_REV / 2) error += ENCODER_COUNTS_PER_REV;
 
 		uint16_t bin = (uint16_t)(expectedEnc / binSize);
-		if (bin >= CALIBRATION_TABLE_SIZE)
-			bin = CALIBRATION_TABLE_SIZE - 1;
+		if (bin >= CALIBRATION_TABLE_SIZE) bin = CALIBRATION_TABLE_SIZE - 1;
 
 		errorSum[bin] += error;
-		if (errorCount[bin] < 60000)
-			errorCount[bin]++;
+		errorCount[bin]++;
 		totalSamples++;
 		revSamples++;
 
 		delayMicroseconds(1000);
+
+		if ((revSamples & 0x7FF) == 0)
+		{
+			int32_t rev100 = (int32_t)((int64_t)traveled * 100 / stepsPerRev);
+			Serial.print(F("  Rev "));
+			Serial.print(rev100 / 100);
+			Serial.print('.');
+			Serial.print(rev100 % 100);
+			Serial.print('/');
+			Serial.print(revsPerDir);
+			Serial.print(F("  samples="));
+			Serial.println(totalSamples);
+		}
 	}
 
+	// Stop motor
 	this->driver.setVelocity(0);
 	delay(1000);
 
+	Serial.print(F("  Total samples: "));
+	Serial.println(totalSamples);
+
+	// Compute average error per bin ‘Â∆ correction = -avgError
 	uint16_t emptyBins = 0;
 	for (uint16_t b = 0; b < CALIBRATION_TABLE_SIZE; b++)
 	{
@@ -927,9 +968,15 @@ bool UstepperS32::calibrateEncoder(uint8_t current)
 			emptyBins++;
 		}
 	}
-	(void)emptyBins;
 
-	// 5-tap smoothing
+	if (emptyBins > 0)
+	{
+		Serial.print(F("  Warning: "));
+		Serial.print(emptyBins);
+		Serial.println(F(" bins had no samples"));
+	}
+
+	// Apply smoothing: 5-tap moving average
 	int16_t tempBuf[CALIBRATION_TABLE_SIZE];
 	const int16_t *corr = encoderCalibration.getCorrectionTable();
 	for (uint16_t b = 0; b < CALIBRATION_TABLE_SIZE; b++)
@@ -947,21 +994,27 @@ bool UstepperS32::calibrateEncoder(uint8_t current)
 		encoderCalibration.setCorrectionEntry(b, tempBuf[b]);
 	}
 
+	// Finalize and save
 	encoderCalibration.finalizeCalibration();
 	bool saved = encoderCalibration.saveToFlash();
 
+	// Wire calibration into encoder for runtime use
 	this->encoder.setCalibration(&encoderCalibration);
 
+	// Restart main timer
 	mainTimerStart();
 
+	// Re-home encoder now that linearization is active
 	this->encoder.setHome();
 
+	// Restore previous state
 	if (wasPidEnabled)
 	{
 		this->enablePid();
 	}
 	this->mode = prevMode;
 
+	Serial.println(saved ? F("Calibration saved to flash!") : F("Flash write FAILED!"));
 	return saved;
 }
 

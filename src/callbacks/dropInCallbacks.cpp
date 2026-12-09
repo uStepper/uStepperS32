@@ -38,7 +38,7 @@ void __attribute__((optimize("O0"))) dropInHandler()
 	int32_t extStepCnt = ptr->dropin.stepCnt;
 	
 	ptr->dropin.externalStepFrequencyEstimator.runIteration(extStepCnt);
-	int32_t error = extStepCnt - (int32_t)((float)ptr->encoder.getAngleMovedRaw() * ENCODERRAWTOSTEP(ptr->microSteps));
+	int32_t error = extStepCnt - (int32_t)((float)ptr->encoder.getAngleMovedRaw() * ENCODERRAWTOSTEPS(ptr->microSteps, ptr->fullSteps));
 	
 	float limit = abs(ptr->dropin.externalStepFrequencyEstimator.getVelocityEstimation()) + 50000.0;
 	
