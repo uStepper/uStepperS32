@@ -26,6 +26,7 @@ UstepperS32 stepper;
 MPU6050 mpu;
 
 void setup(){
+  Serial.begin(115200);            // USB CDC, needed for automatic HID upload
   stepper.setup(CLOSEDLOOP,200);   //Initialize uStepper S32 to use closed loop control with 200 steps per revolution motor - i.e. 1.8 deg stepper
   stepper.checkOrientation(30.0);  //Check orientation of motor connector with +/- 30 microsteps movement
   stepper.setMaxAcceleration(500); //Use an acceleration of 500 fullsteps/s^2
