@@ -1,47 +1,27 @@
-/********************************************************************************************
-* 	    	File:  stallguardIsStalled.ino                                                         *
-*		   Version:  1.1.0                                                                      *
-*         Date:  October 7th, 2023                                                          *
-*       Author:  Emil Jacobsen                                                              *
-*  Description:  This example demonstrates how Stallguard can be used to detect motor stall,*
-*                and automatic stop before any steps is lost.                               *
-*                The for-loop applies six different velocities, but only shifts to the next *
-*                when a stall is detected.                                                  *
-*                Stallguard is very sensitive and provides seamless stall detection when 	  *
-*				         tuned for the application. It is dependent on speed, current setting		    *
-*				         and load conditions amongst others. The encoder stall detection is 		    *
-*				         unaffected by most of these but can be a bit less sensitive.				        *
-*                                                                                           *
-* For more information, check out the documentation:                                        *
-*                       http://ustepper.com/docs/usteppers/html/index.html                  *
-*                                                                                           *
-*  Note.......:  Place the stepper motor on a solid surface where it cannot harm anyone     *
-*                during the test.                                                           *
-*                                                                                           *
-*********************************************************************************************
-*	(C) 2023                                                                                  *
-*                                                                                           *
-*	uStepper ApS                                                                              *
-*	www.ustepper.com                                                                          *
-*	administration@ustepper.com                                                               *
-*                                                                                           *
-*	The code contained in this file is released under the following open source license:      *
-*                                                                                           *
-*			Creative Commons Attribution-NonCommercial-ShareAlike 4.0 International               *
-*                                                                                           *
-* 	The code in this file is provided without warranty of any kind - use at own risk!       *
-* 	neither uStepper ApS nor the author, can be held responsible for any damage             *
-* 	caused by the use of the code contained in this file !                                  *
-*                                                                                           *
-*                                                                                           *
-********************************************************************************************/
-
-/*  
-  Info:   This example demonstrates how Stallguard can be used to detect motor stall, and automatic stop before any steps is lost.
-          The for-loop applies six different velocities, but only shifts to the next when a stall is detected.  
-          For more information, check out the documentation:
-          http://ustepper.com/docs/usteppers/html/index.html
-*/             
+/**
+ * uStepper S32 - Stallguard stall detection
+ *
+ * Runs through six speeds (25..150 RPM). At each speed it enables Stallguard
+ * with STALLSENSITIVITY and waits for a stall, then clears it and moves on.
+ *
+ * Safety: place the motor on a solid surface where it cannot harm anyone
+ * during the test.
+ *
+ * Note: Stallguard is very sensitive and depends on speed, current and load;
+ * encoder stall detection is less sensitive but more independent of those
+ * conditions.
+ *
+ * Version: 1.1.0
+ * Author:  Emil Jacobsen
+ *
+ * Documentation:
+ *   http://ustepper.com/docs/usteppers/html/index.html
+ *
+ * (C) 2023 uStepper ApS - www.ustepper.com - administration@ustepper.com
+ * Released under Creative Commons Attribution-NonCommercial-ShareAlike 4.0
+ * International. Provided without warranty; use at your own risk. uStepper
+ * ApS and the author are not liable for any damage caused by this code.
+ */
 
 #include <UstepperS32.h>
 

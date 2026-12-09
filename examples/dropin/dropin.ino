@@ -1,3 +1,14 @@
+/**
+ * uStepper S32 - Drop-in mode
+ *
+ * Starts the drop-in controller serial CLI with proportional, integral and
+ * differential gains set in setup(). Use the CLI to tune the loop and command
+ * moves.
+ *
+ * Documentation:
+ *   http://ustepper.com/docs/usteppers/html/index.html
+ */
+
 #include <UstepperS32.h>
 
 UstepperS32 stepper;

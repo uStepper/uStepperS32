@@ -1,3 +1,17 @@
+/**
+ * uStepper S32 - WiFi/G-code GUI
+ *
+ * G-code command handler for the WiFi/serial GUI. Receives packets on
+ * Serial2 at 115200 baud (UARTPORT) and exposes move, continuous, brake,
+ * home, speed, acceleration, closed-loop and record/play commands.
+ *
+ * Configure the serial port and default settings below. The debug serial
+ * port is disabled by default.
+ *
+ * Documentation:
+ *   http://ustepper.com/docs/usteppers/html/index.html
+ */
+
 #include <UstepperGcode.h>
 #include <UstepperS32.h>
 
