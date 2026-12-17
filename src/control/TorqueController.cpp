@@ -159,6 +159,12 @@ void TorqueController::enableOutputs(void)
 {
 	if (parent == nullptr)
 		return;
+	if (!running)
+	{
+		parent->encoder.sample();
+		resetTrackingFromEncoder();
+		running = true;
+	}
 	parent->driver.setDirectCurrents(0, 0);
 	parent->driver.enableDriver(true);
 	lastCurA = 0;
@@ -168,6 +174,7 @@ void TorqueController::enableOutputs(void)
 	fault &= ~(1 | 2 | 8);
 	encoderFailures = 0;
 	runawayTicks = 0;
+	holdLatched = false;
 }
 
 void TorqueController::tripOutputs(uint8_t bit)
@@ -302,10 +309,13 @@ void TorqueController::slowLoop(void)
 		posVelDegS += 0.02f * residual / dt;
 	}
 
-	// Runaway supervision.
-	if (outputsEnabled && fabsf(posVelDegS) > 2000.0f)
+	// Runaway supervision. In position mode the shaft may legitimately be
+	// forced externally at high speed; never shut the driver off for that.
+	// Only monitor torque-only mode, with a high threshold and 200 ms
+	// persistence, to catch a genuine out-of-control commutation fault.
+	if (outputsEnabled && !positionMode && fabsf(posVelDegS) > 5000.0f)
 	{
-		if (++runawayTicks > 50)
+		if (++runawayTicks > 1000)
 		{
 			tripOutputs(8);
 			return;

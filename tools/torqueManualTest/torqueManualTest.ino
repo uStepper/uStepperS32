@@ -60,13 +60,15 @@ static void printStatus()
   Serial.print(F(" %"));
   Serial.print(F("  y=")); Serial.print(stepper.torque.getYieldBandDeg(), 2);
   Serial.print(F("  comp=")); Serial.print(stepper.torque.isCoggingCompEnabled() ? 1 : 0);
+  Serial.print(F("  fault=")); Serial.print(stepper.getTorqueFault());
+  Serial.print(F("  out=")); Serial.print(stepper.torque.isOutputsEnabled() ? 1 : 0);
   Serial.print(F("  g=")); Serial.println(responseLevel);
 }
 
 static void help()
 {
   Serial.println(F("Commands: p<deg> position | l<pct> max torque | y<deg> yield | o<0|1> comp | w<scale> comp scale"));
-  Serial.println(F("          g<1..5> response | k<kp>,<kd>,<ki> gains | t0 free | z zero | s status | h help"));
+  Serial.println(F("          g<1..5> response | k<kp>,<kd>,<ki> gains | t0 free | e re-enable | z zero | s status | h help"));
   Serial.println(F("Defaults: 40 % strict max torque, Kp=6 %/deg, Ki=5, quiet hold band 0.35/0.50 deg."));
   Serial.println(F("Compensation is full on the plateau and fades out near the target."));
 }
@@ -104,6 +106,10 @@ static void handle(char *s)
       break;
     }
     case 't': stepper.setTorque(0.0f); Serial.println(F("torque released")); break;
+    case 'e':
+      stepper.enableTorqueOutputs();
+      Serial.println(F("outputs enabled / fault cleared"));
+      break;
     case 'z': stepper.zeroPosition(); Serial.println(F("position zeroed")); break;
     case 's': printStatus(); break;
     case 'q':
