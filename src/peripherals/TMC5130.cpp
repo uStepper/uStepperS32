@@ -551,3 +551,58 @@ void TMC5130::enableDriver(bool enable)
 	else
 		this->enablePin.set();
 }
+
+void TMC5130::configureDirect(uint8_t irun)
+{
+	if (irun > 31)
+		irun = 31;
+	if (irun < 1)
+		irun = 1;
+
+	// Disable outputs before changing the driver mode.
+	this->enableDriver(false);
+
+	// SPI_MODE high keeps register access; SD_MODE is unused in direct mode.
+	this->sdPin.set();
+	this->spiPin.set();
+
+	// SpreadCycle, direct mode, internal current scaling reference as on the board.
+	this->writeRegister(GCONF, EN_PWM_MODE(0) | I_SCALE_ANALOG(1) | (1UL << 16));
+	this->writeRegister(CHOPCONF,
+						MRES(0) | INTPOL(0) | DEDGE(0) |
+						TBL(2) | TOFF(5) | HSTRT_TFD(4) | HEND(0));
+	this->writeRegister(COOLCONF, 0);
+	this->writeRegister(TCOOLTHRS, 0);
+	this->writeRegister(THIGH, 0);
+	this->writeRegister(SW_MODE, 0);
+	this->writeRegister(TPOWERDOWN, 0);
+	this->writeRegister(XTARGET, 0);
+	this->setDirectCurrentLimit(irun);
+}
+
+void TMC5130::setDirectCurrentLimit(uint8_t irun)
+{
+	if (irun > 31)
+		irun = 31;
+	if (irun < 1)
+		irun = 1;
+	this->writeRegister(IHOLD_IRUN, IRUN(irun) | IHOLD(irun) | IHOLDDELAY(0));
+	this->current = irun;
+	this->holdCurrent = irun;
+}
+
+void TMC5130::setDirectCurrents(int16_t currentA, int16_t currentB)
+{
+	if (currentA > 255)
+		currentA = 255;
+	else if (currentA < -255)
+		currentA = -255;
+	if (currentB > 255)
+		currentB = 255;
+	else if (currentB < -255)
+		currentB = -255;
+
+	uint32_t ua = ((uint32_t)(int32_t)currentA) & 0x1FFUL;
+	uint32_t ub = ((uint32_t)(int32_t)currentB) & 0x1FFUL;
+	this->writeRegister(XTARGET, ua | (ub << 16));
+}

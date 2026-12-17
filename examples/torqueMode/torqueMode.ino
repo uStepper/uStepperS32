@@ -1,9 +1,11 @@
 /**
  * uStepper S32 - torque mode example
  *
- * Applies a torque command in percent of rated torque (-100 .. +100).
- * 0 % means free (no torque). The motor is unloaded, so any positive or
- * negative torque will accelerate the shaft; use a small value or a load.
+ * Applies a torque command in percent of rated torque (-100 .. +100) using
+ * the TMC5130 direct-current vector mode (no STEP/DIR pulse train; the vector
+ * follows the rotor angle from the encoder). 0 % means no electromagnetic
+ * torque. The motor is unloaded, so any positive or negative torque will
+ * accelerate the shaft; use a small value or a load.
  *
  * Serial commands (115200 baud, newline):
  *   t<pct>   set torque, -100..100 % of rated torque
