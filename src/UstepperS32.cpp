@@ -82,6 +82,7 @@ void UstepperS32::setup(uint8_t mode,
 	this->pidDisabled = 1;
 
 	this->fullSteps = fullstepsPerRevolution;
+	this->positionThresholdDeg = 180.0f / (float)this->fullSteps;
 	this->angleToStep = (float)this->fullSteps * (float)this->microSteps / 360.0;
 	this->rpmToVelocity = (float)(279620.267 * fullSteps * microSteps) / (DRIVERCLOCKFREQ);
 	this->stepsPerSecondToRPM = 60.0 / (this->microSteps * this->fullSteps);
@@ -128,9 +129,8 @@ void UstepperS32::setup(uint8_t mode,
 
 	if (mode == TORQUE)
 	{
-		// Take over the driver in STEP/DIR mode and bring up the torque loop.
+		// Take over the driver in direct-current mode and bring up the torque loop.
 		mainTimerPause();
-		this->driver.configureStepDir(4);
 		this->torque.init(this);
 		this->torque.setMaxVelAcc(
 			this->maxVelocityFPS * 360.0f / (float)this->fullSteps,
@@ -648,6 +648,47 @@ void UstepperS32::setMinCurrent(float percent)
 	if (this->torqueReady)
 		this->torque.setMinCurrent(percent);
 }
+void UstepperS32::setTorqueYieldBand(float degrees)
+{
+	if (this->torqueReady)
+		this->torque.setYieldBandDeg(degrees);
+}
+
+void UstepperS32::setCoggingEntry(uint16_t index, int16_t value)
+{
+	if (this->torqueReady)
+		this->torque.setDetentEntry(index, value);
+}
+
+void UstepperS32::clearCoggingTable(void)
+{
+	if (this->torqueReady)
+		this->torque.clearDetentTable();
+}
+
+void UstepperS32::setCoggingTableValid(bool valid)
+{
+	if (this->torqueReady)
+		this->torque.setDetentTableValid(valid);
+}
+
+void UstepperS32::setCoggingScale(float scale)
+{
+	if (this->torqueReady)
+		this->torque.setCoggingScale(scale);
+}
+
+void UstepperS32::freewheelTorque(void)
+{
+	if (this->torqueReady)
+		this->torque.freewheel();
+}
+
+void UstepperS32::enableTorqueOutputs(void)
+{
+	if (this->torqueReady)
+		this->torque.enableOutputs();
+}
 
 void UstepperS32::setPosition(float degrees)
 {
@@ -677,6 +718,16 @@ void UstepperS32::setFrictionComp(float percent, uint16_t milliseconds)
 {
 	if (this->torqueReady)
 		this->torque.setFrictionComp(percent, milliseconds);
+}
+void UstepperS32::setStictionComp(float percent, float deadbandDeg, float rampDeg)
+{
+	if (this->torqueReady)
+		this->torque.setStictionComp(percent, deadbandDeg, rampDeg);
+}
+void UstepperS32::setHoldBand(float enterDeg, float exitDeg)
+{
+	if (this->torqueReady)
+		this->torque.setHoldBand(enterDeg, exitDeg);
 }
 
 
@@ -717,6 +768,7 @@ void UstepperS32::setFullSteps(uint16_t fullSteps)
 		return;
 
 	this->fullSteps = fullSteps;
+	this->positionThresholdDeg = 180.0f / (float)this->fullSteps;
 	this->angleToStep = (float)this->fullSteps * (float)this->microSteps / 360.0;
 	this->rpmToVelocity = (float)(279620.267 * fullSteps * microSteps) / (DRIVERCLOCKFREQ);
 	this->stepsPerSecondToRPM = 60.0 / ((float)this->microSteps * (float)this->fullSteps);
@@ -728,6 +780,7 @@ void UstepperS32::setFullSteps(uint16_t fullSteps)
 	}
 	if (this->torqueReady)
 	{
+		this->torque.setFullSteps(fullSteps);
 		this->torque.setMaxVelAcc(this->maxVelocityFPS * 360.0f / (float)this->fullSteps,
 								  this->maxAccelerationFPS2 * 360.0f / (float)this->fullSteps);
 	}

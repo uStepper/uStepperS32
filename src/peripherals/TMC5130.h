@@ -220,6 +220,23 @@ class TMC5130
 	 */
 	void enableDriver(bool enable);
 
+	/**
+	 * @brief Configure the TMC5130 for SPI direct-current mode.
+	 *
+	 * Both coil currents are then set directly through XTARGET while the
+	 * SpreadCycle chopper regulates the winding currents. The driver is left
+	 * disabled; call enableDriver(true) after the currents have been zeroed.
+	 *
+	 * @param[in] irun - current scale (1..31), also used as IHOLD limit.
+	 */
+	void configureDirect(uint8_t irun = 21);
+
+	/** @brief Set the signed direct-mode coil currents (-255..+255) in one SPI frame. */
+	void setDirectCurrents(int16_t currentA, int16_t currentB);
+
+	/** @brief Update the direct-mode full-scale current limit (IHOLD/IRUN 1..31). */
+	void setDirectCurrentLimit(uint8_t irun);
+
   private:
 	/**
 		 * @brief		Writes the current setting registers of the motor driver  

@@ -27,6 +27,8 @@ class TLE5012B
 	float getAngle();
 	void setHome(float initialAngle = 0);
 	uint16_t getAngleRaw();
+	/** Absolute 15-bit sensor angle (0..32767) in the current linearization coordinate. */
+	uint16_t getAbsoluteAngleRaw(void) const { return (uint16_t)((this->angle + this->encoderOffset) & 0x7FFF); }
 	float getAngleMoved(bool filtered = true);
 	int32_t getAngleMovedRaw(bool filtered = true);
 	float getSpeed(uint32_t stepSize = 256);

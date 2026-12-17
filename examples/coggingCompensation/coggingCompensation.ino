@@ -2,12 +2,14 @@
  * uStepper S32 - cogging calibration / compensation example
  *
  * The motor must be UNLOADED during calibration. The routine turns the shaft
- * two revolutions forward and back at a slow speed and builds a position-
- * dependent torque table over one electrical period. Compensation is then
- * available as a feed-forward term.
+ * forward and back at a slow speed and builds a 2048-entry position-dependent
+ * torque table over one mechanical revolution. Compensation is then available
+ * as a feed-forward term. For the highest accuracy, measure the table on a
+ * back-to-back test stand at the torque level of interest (see tools/torqueRig
+ * and tools/torque_rig.py).
  *
  * Serial commands (115200 baud, newline):
- *   c        calibrate cogging (shaft unloaded, ~60 s)
+ *   c        calibrate cogging (shaft unloaded, ~50 s)
  *   o<0|1>   enable/disable compensation
  *   w<scale> compensation sign/scale (w1 or w-1)
  *   m<steps>,<torqueNm>,<currentA>  motor (default 200,0.42,1.7)
@@ -18,8 +20,8 @@
  *
  * After calibration, enable compensation with `o1`, then turn the shaft by
  * hand and compare `o0` / `o1`. If `o1` feels worse, try `w-1`.
- * Torque mode uses the raw encoder; the table is an optional feed-forward and
- * is not stored in flash.
+ * The table is indexed by the absolute 15-bit encoder angle; it is loaded in
+ * RAM and is not stored in flash (re-calibrate or upload it after a reset).
  */
 
 #include <UstepperS32.h>

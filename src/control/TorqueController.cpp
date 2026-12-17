@@ -2,91 +2,221 @@
 #include "../UstepperS32.h"
 #include <math.h>
 #include <string.h>
+
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
 #endif
 
 TorqueController::TorqueController()
-	: stepPin(LL_GPIO_PIN_9, 9, GPIOA),
-	  dirPin(LL_GPIO_PIN_10, 10, GPIOA)
 {
+}
+
+int32_t TorqueController::wrapDelta15(int32_t d)
+{
+	// Map a difference of two 15-bit angles to [-16384, 16383].
+	d &= 0x7FFF;
+	if (d >= 16384)
+		d -= 32768;
+	return d;
 }
 
 void TorqueController::init(UstepperS32 *p)
 {
 	parent = p;
 
-	stepPin.configureOutput();
-	dirPin.configureOutput();
-	stepPin.reset();
-	dirPin.reset();
-
-#if defined(ARDUINO_ARCH_STM32)
-	CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk;
-	DWT->CYCCNT = 0;
-	DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;
-#endif
-
 	fastPeriodUs = (uint32_t)(1000000.0f / TORQUE_FAST_HZ);
 	if (fastPeriodUs == 0)
 		fastPeriodUs = 50;
 
-	// Put the driver in STEP/DIR mode with 1/16 microsteps.
-	parent->driver.configureStepDir(4);
-	parent->driver.setIRUN(0);
-
-	running = false;
-	CP = 0;
-	RP = 0;
-	targetLAT = 0;
+	yieldBandDeg = 2.0f;
+	kpPos = 10.0f;
+	kdPos = 0.0f;
+	kiPos = 0.0f;
+	frictionCompPct = 0.0f;
+	frictionDeadbandDeg = 0.1f;
+	frictionRampDeg = 0.2f;
+	holdEnterDeg = 0.15f;
+	holdExitDeg = 0.30f;
+	holdLatched = false;
+	useManualKp = false;
+	positionMode = false;
 	torqueSetPct = 0.0f;
 	torqueCmdPct = 0.0f;
-	positionMode = false;
-	elecSign = 1;
-	elecOffsetRaw = 0;
-	irun = 0;
-	start();
+	actTorquePct = 0.0f;
+	compTorquePct = 0.0f;
+	currentDirty = true;
+	lastCurA = 0;
+	lastCurB = 0;
+	fault = 0;
+	encoderFailures = 0;
+	runawayTicks = 0;
+	drvCheckDiv = 0;
+	slowCounter = 0;
+	loopTimeUs = 0;
+	maxLoopTimeUs = 0;
+	integralPct = 0.0f;
+	refVelDegS = 0.0f;
+	immediateRef = false;
+	posVelDegS = 0.0f;
+	outputsEnabled = false;
+	running = false;
+	compSaturated = false;
+	// Keep any loaded detent table across re-init; clear validity only if never loaded.
+
+	if (parent)
+	{
+		parent->driver.configureDirect(irunMaxForRated);
+		parent->driver.setDirectCurrents(0, 0);
+		parent->driver.enableDriver(false);
+	}
+	initialized = true;
+}
+
+void TorqueController::resetTrackingFromEncoder(void)
+{
+	if (parent == nullptr)
+		return;
+	uint16_t raw = parent->encoder.getAbsoluteAngleRaw();
+	lastRawAbs = raw;
+	mechCounts = (int32_t)raw;
+	zeroCounts = (int32_t)raw;
+	posVelDegS = 0.0f;
+	posHatDeg = 0.0f;
+	posHatInit = 1;
+	integralPct = 0.0f;
+	holdLatched = false;
 }
 
 void TorqueController::start(void)
 {
-	CP = 0;
-	RP = 0;
-	targetLAT = 0;
+	if (parent == nullptr)
+		return;
+	parent->encoder.sample();
+	resetTrackingFromEncoder();
 	slowCounter = 0;
-	posZeroOffsetDeg = parent ? parent->encoder.getAngleMoved() : 0.0f;
-	lastPosDeg = 0.0f;
-	posVelDegS = 0.0f;
-	fastVelDegS = 0.0f;
-	frictionTicks = 0;
-	frictionCooldown = 0;
-	kickTicks = 0;
-	kickCooldown = 0;
 	refAngleDeg = 0.0f;
+	targetAngleDeg = 0.0f;
 	refVelDegS = 0.0f;
-	integralDeg = 0.0f;
+	immediateRef = false;
+	positionMode = false;
+	torqueSetPct = 0.0f;
+	torqueCmdPct = 0.0f;
+	actTorquePct = 0.0f;
+	compTorquePct = 0.0f;
+	integralPct = 0.0f;
+	holdLatched = false;
+	compSaturated = false;
 	fault = 0;
 	encoderFailures = 0;
 	runawayTicks = 0;
-	cpCheckDiv = 0;
-	stallPulseTicks = 0;
-	stallCooldownTicks = 0;
+	drvCheckDiv = 0;
+	lastCurA = 0;
+	lastCurB = 0;
+	parent->driver.setDirectCurrents(0, 0);
+	parent->driver.enableDriver(true);
+	outputsEnabled = true;
+	currentDirty = true;
 	running = true;
+}
+
+void TorqueController::applyZeroCurrentsAndDisable(void)
+{
+	if (parent)
+	{
+		parent->driver.setDirectCurrents(0, 0);
+		parent->driver.enableDriver(false);
+	}
+	lastCurA = 0;
+	lastCurB = 0;
+	currentDirty = true;
+	actTorquePct = 0.0f;
+	compTorquePct = 0.0f;
+	torqueCmdPct = 0.0f;
+	currentA = 0.0f;
+	outputsEnabled = false;
 }
 
 void TorqueController::stop(void)
 {
 	running = false;
-	targetLAT = 0;
+	outputsEnabled = false;
 	torqueSetPct = 0.0f;
-	torqueCmdPct = 0.0f;
 	positionMode = false;
-	if (parent)
-		parent->driver.setIRUN(0);
+	immediateRef = false;
+	applyZeroCurrentsAndDisable();
+}
+
+void TorqueController::freewheel(void)
+{
+	outputsEnabled = false;
+	positionMode = false;
+	immediateRef = false;
+	torqueSetPct = 0.0f;
+	applyZeroCurrentsAndDisable();
+}
+
+void TorqueController::enableOutputs(void)
+{
+	if (parent == nullptr)
+		return;
+	parent->driver.setDirectCurrents(0, 0);
+	parent->driver.enableDriver(true);
+	lastCurA = 0;
+	lastCurB = 0;
+	currentDirty = true;
+	outputsEnabled = true;
+	fault &= ~(1 | 2 | 8);
+	encoderFailures = 0;
+	runawayTicks = 0;
+}
+
+void TorqueController::tripOutputs(uint8_t bit)
+{
+	fault |= bit;
+	running = false;
+	applyZeroCurrentsAndDisable();
+}
+
+void TorqueController::clearFault(void)
+{
+	fault = 0;
+	encoderFailures = 0;
+	runawayTicks = 0;
+}
+
+void TorqueController::setDirectVectorCurrents(float torquePct, uint16_t rawAbs)
+{
+	// theta_e increases with the sensor raw angle when electroSign=+1, with the
+	// calibrated offset such that the rotor aligns with stator vector angle 0
+	// when theta_e = 0. Positive torque uses the current vector at theta_e+90deg.
+	float thetaE = (float)electroSign * (float)polePeriods * (2.0f * (float)M_PI) *
+					   ((float)rawAbs / 32768.0f) +
+				   elecOffsetRad;
+	float s = sinf(thetaE);
+	float c = cosf(thetaE);
+	float amp = torquePct * 2.55f; // 100 % -> 255 (full scale current limit)
+	int32_t a = (int32_t)lroundf(-amp * s);
+	int32_t b = (int32_t)lroundf(amp * c);
+	if (a > 255)
+		a = 255;
+	else if (a < -255)
+		a = -255;
+	if (b > 255)
+		b = 255;
+	else if (b < -255)
+		b = -255;
+
+	if (a != lastCurA || b != lastCurB || currentDirty)
+	{
+		parent->driver.setDirectCurrents((int16_t)a, (int16_t)b);
+		lastCurA = (int16_t)a;
+		lastCurB = (int16_t)b;
+		currentDirty = false;
+	}
 }
 
 /* -------------------------------------------------------------------------- */
-/* Fast commutation loop (called from the TIM4 interrupt)                     */
+/* Fast loop: encoder tracking + direct current vector update                 */
 /* -------------------------------------------------------------------------- */
 void TorqueController::fastLoop(void)
 {
@@ -99,49 +229,23 @@ void TorqueController::fastLoop(void)
 
 	if (!parent->encoder.sample())
 	{
-		if (++encoderFailures > 20)
+		if (outputsEnabled && ++encoderFailures > 20)
 		{
-			fault |= 1;
-			running = false;
-			targetLAT = 0;
-			parent->driver.setIRUN(0);
+			tripOutputs(1);
 		}
 		return;
 	}
 	encoderFailures = 0;
 
-	int32_t raw = (int32_t)parent->encoder.getAngleRaw();
-	int32_t r = raw - elecOffsetRaw;
-	r %= 32768;
-	if (r < 0)
-		r += 32768;
+	uint16_t raw = parent->encoder.getAbsoluteAngleRaw();
+	int32_t delta = wrapDelta15((int32_t)raw - (int32_t)lastRawAbs);
+	mechCounts += delta;
+	lastRawAbs = raw;
 
-	int32_t elecStepsPerRev = (int32_t)parent->fullSteps * TORQUE_N_M;
-	int32_t rp = (int32_t)(((int64_t)r * elecStepsPerRev) / 32768);
-	rp %= TORQUE_ELECTRICAL_STEPS;
-	if (elecSign < 0 && rp != 0)
-		rp = TORQUE_ELECTRICAL_STEPS - rp;
-	RP = rp;
-
-	int32_t err = targetLAT + RP - CP;
-	err = wrapElectrical(err);
-
-	if (err > TORQUE_MAX_BURST)
-		err = TORQUE_MAX_BURST;
-	if (err < -TORQUE_MAX_BURST)
-		err = -TORQUE_MAX_BURST;
-
-	if (err != 0)
+	if (outputsEnabled)
 	{
-		emitSteps(err > 0 ? err : -err, err > 0);
-		CP = CP + err;
-		CP %= TORQUE_ELECTRICAL_STEPS;
-		if (CP < 0)
-			CP += TORQUE_ELECTRICAL_STEPS;
+		setDirectVectorCurrents(actTorquePct, raw);
 	}
-
-	int32_t la = wrapElectrical(CP - RP);
-	loadAngleDeg = la * (90.0f / (float)TORQUE_N_M);
 
 	if (++slowCounter >= TORQUE_SLOW_DIV)
 	{
@@ -151,11 +255,25 @@ void TorqueController::fastLoop(void)
 
 #if defined(ARDUINO_ARCH_STM32)
 	loopTimeUs = (DWT->CYCCNT - t0) / (SystemCoreClock / 1000000UL);
+	if (loopTimeUs > maxLoopTimeUs)
+		maxLoopTimeUs = loopTimeUs;
 #endif
 }
 
+float TorqueController::lookupDetentPct(uint16_t rawAbs) const
+{
+	// 2048 bins over 32768 raw counts -> 16 counts per bin.
+	uint16_t idx = rawAbs >> 4;
+	uint16_t frac = rawAbs & 15;
+	uint16_t idx2 = (uint16_t)((idx + 1) & (TORQUE_DETENT_BINS - 1));
+	float v1 = (float)detentTable[idx];
+	float v2 = (float)detentTable[idx2];
+	float v = v1 + (v2 - v1) * ((float)frac * (1.0f / 16.0f));
+	return v * TORQUE_DETENT_LSB_PCT * detentScale;
+}
+
 /* -------------------------------------------------------------------------- */
-/* Slow torque / position loop (called every TORQUE_SLOW_DIV fast cycles)     */
+/* Slow loop: strict position/torque policy + compensation                    */
 /* -------------------------------------------------------------------------- */
 void TorqueController::slowLoop(void)
 {
@@ -164,21 +282,32 @@ void TorqueController::slowLoop(void)
 
 	const float dt = (float)TORQUE_SLOW_DIV / TORQUE_FAST_HZ;
 	float pos = getPositionDeg();
-	float rawVel = (pos - lastPosDeg) / dt;
-	lastPosDeg = pos;
-	// 20 ms velocity filter for damping; 5 ms fast estimate for stiction logic.
-	posVelDegS = 0.95f * posVelDegS + 0.05f * rawVel;
-	fastVelDegS = 0.8f * fastVelDegS + 0.2f * rawVel;
 
-	// Runaway supervision: a sustained speed far above the commanded range.
-	if (fabsf(fastVelDegS) > 2000.0f)
+	// Alpha-beta observer for a low-noise velocity estimate. The observer
+	// predicts position from velocity, then corrects both states from the
+	// encoder position. At 5 kHz, alpha=0.2/0.02 gives ~112 Hz bandwidth
+	// with ~0.3 deg/s quantization noise (vs. several deg/s for differentiating
+	// a single quantized sample).
+	if (!posHatInit)
+	{
+		posHatDeg = pos;
+		posVelDegS = 0.0f;
+		posHatInit = 1;
+	}
+	else
+	{
+		posHatDeg += posVelDegS * dt;
+		float residual = pos - posHatDeg;
+		posHatDeg += 0.2f * residual;
+		posVelDegS += 0.02f * residual / dt;
+	}
+
+	// Runaway supervision.
+	if (outputsEnabled && fabsf(posVelDegS) > 2000.0f)
 	{
 		if (++runawayTicks > 50)
 		{
-			fault |= 8;
-			running = false;
-			targetLAT = 0;
-			parent->driver.setIRUN(0);
+			tripOutputs(8);
 			return;
 		}
 	}
@@ -187,18 +316,14 @@ void TorqueController::slowLoop(void)
 		runawayTicks = 0;
 	}
 
-	// Driver fault supervision at 10 Hz. Open-load flags are informational
-	// and are ignored; overtemperature and short-to-GND are fatal.
-	if (++drvCheckDiv >= 100)
+	// Driver fault supervision at 10 Hz while outputs are active.
+	if (outputsEnabled && ++drvCheckDiv >= 500)
 	{
 		drvCheckDiv = 0;
 		uint32_t ds = (uint32_t)parent->driver.readRegister(DRV_STATUS);
 		if (ds & ((1UL << 25) | (1UL << 27) | (1UL << 28)))
 		{
-			fault |= 2;
-			running = false;
-			targetLAT = 0;
-			parent->driver.setIRUN(0);
+			tripOutputs(2);
 			return;
 		}
 		if (ds & (1UL << 26))
@@ -207,341 +332,195 @@ void TorqueController::slowLoop(void)
 		}
 	}
 
-	float torque;
-	float posError = 0.0f;
+	if (!outputsEnabled)
+	{
+		torqueCmdPct = 0.0f;
+		actTorquePct = 0.0f;
+		compTorquePct = 0.0f;
+		currentA = 0.0f;
+		compSaturated = false;
+		return;
+	}
+
+	float netTorque = 0.0f;
+	float compFade = 1.0f;
+	uint16_t rawAbs = lastRawAbs;
 
 	if (positionMode)
 	{
-		// Velocity-limited reference trajectory
-		float perr = targetAngleDeg - refAngleDeg;
-		float desiredVel = perr * 20.0f;
-		if (desiredVel > maxVelDegS)
-			desiredVel = maxVelDegS;
-		else if (desiredVel < -maxVelDegS)
-			desiredVel = -maxVelDegS;
-
-		float dv = desiredVel - refVelDegS;
-		float maxdv = maxAccDegS2 * dt;
-		if (dv > maxdv)
-			dv = maxdv;
-		else if (dv < -maxdv)
-			dv = -maxdv;
-		refVelDegS += dv;
-
-		float newRef = refAngleDeg + refVelDegS * dt;
-		if ((targetAngleDeg - refAngleDeg) * (targetAngleDeg - newRef) < 0.0f)
+		if (!immediateRef)
 		{
-			newRef = targetAngleDeg;
+			// Velocity/acceleration-limited reference trajectory.
+			float perr = targetAngleDeg - refAngleDeg;
+			float desiredVel = perr * 20.0f;
+			if (desiredVel > maxVelDegS)
+				desiredVel = maxVelDegS;
+			else if (desiredVel < -maxVelDegS)
+				desiredVel = -maxVelDegS;
+
+			float dv = desiredVel - refVelDegS;
+			float maxdv = maxAccDegS2 * dt;
+			if (dv > maxdv)
+				dv = maxdv;
+			else if (dv < -maxdv)
+				dv = -maxdv;
+			refVelDegS += dv;
+
+			float newRef = refAngleDeg + refVelDegS * dt;
+			if ((targetAngleDeg - refAngleDeg) * (targetAngleDeg - newRef) < 0.0f)
+			{
+				newRef = targetAngleDeg;
+				refVelDegS = 0.0f;
+			}
+			refAngleDeg = newRef;
+		}
+		else
+		{
 			refVelDegS = 0.0f;
 		}
-		refAngleDeg = newRef;
 
 		float err = refAngleDeg - pos;
-		posError = err;
-		integralDeg += err * dt;
-		if (kiPos > 0.0001f)
+		float tlim = complianceLimitPct;
+		if (torqueLimitPct < tlim)
+			tlim = torqueLimitPct;
+		if (tlim < 0.0f)
+			tlim = 0.0f;
+
+		float y = yieldBandDeg;
+		if (y < 0.001f)
+			y = 0.001f;
+		// Automatic stiffness is limited to a stable maximum (20 %/deg). For
+		// higher torque limits the effective yield band widens so the plateau
+		// still starts at exactly tlim.
+		if (!useManualKp)
 		{
-			// Small, capped integral: removes the friction deadband without
-			// storing enough torque to cause a run-off when released.
-			float ilim = integralLimitPct / kiPos;
-			if (integralDeg > ilim)
-				integralDeg = ilim;
-			else if (integralDeg < -ilim)
-				integralDeg = -ilim;
+			float yMin = tlim / 8.0f;
+			if (y < yMin)
+				y = yMin;
+		}
+		else if (kpPos > 0.01f)
+		{
+			// Manual gains stay continuous: the spring saturates at tlim here.
+			y = tlim / kpPos;
+			if (y < 0.02f)
+				y = 0.02f;
+		}
+		float kp = useManualKp ? kpPos : (tlim / y);
+
+		if (fabsf(err) > y)
+		{
+			// Constant-torque plateau toward the reference. No velocity or
+			// integrator contribution is allowed here.
+			netTorque = (err > 0.0f) ? tlim : -tlim;
+			holdLatched = false;
+			compFade = 1.0f;
+			// Freeze the integrator, but bleed it slowly so stale trim does not
+			// upset the transition back into the yield band.
+			integralPct *= 0.998f;
 		}
 		else
 		{
-			integralDeg = 0.0f;
-		}
-
-		torque = kpPos * err - kdPos * posVelDegS + kiPos * integralDeg;
-
-		if (fabsf(err) < deadbandDeg && fabsf(posVelDegS) < 1.0f)
-		{
-			torque = 0.0f;
-			integralDeg = 0.0f;
-		}
-
-		if (torque > complianceLimitPct)
-			torque = complianceLimitPct;
-		else if (torque < -complianceLimitPct)
-			torque = -complianceLimitPct;
-
-		float springTorque = torque;
-
-		// Short stiction-break pulse: while the shaft is stationary and a
-		// position error remains, apply a brief torque pulse in the error
-		// direction. Short pulses avoid the run-off caused by applying a high
-		// torque continuously while the velocity estimate catches up.
-		if (!calAccumulate && frictionCompPct > 0.0f)
-		{
-			if (frictionCooldown > 0)
-				frictionCooldown--;
-
-			bool stationary = fabsf(fastVelDegS) < 10.0f;
-			bool need = fabsf(err) > 0.2f;
-
-			if (frictionTicks == 0 && frictionCooldown == 0 && stationary && need)
+			float ae = fabsf(err);
+			// Quiet hold: when the shaft is inside the hold band with only
+			// little velocity, remove drive and integrator entirely until the
+			// error leaves the exit band. This prevents standstill dither and
+			// wind-up vibration around the reference.
+			if (!holdLatched && ae <= holdEnterDeg)
 			{
-				frictionTicks = frictionMs;
-				if (frictionTicks == 0)
-					frictionTicks = 1;
+				holdLatched = true;
+				integralPct = 0.0f;
+			}
+			else if (holdLatched && ae > holdExitDeg)
+			{
+				holdLatched = false;
 			}
 
-			if (frictionTicks > 0)
+			if (holdLatched)
 			{
-				float fric = (err > 0.0f ? 1.0f : -1.0f) * frictionCompPct;
-				if (fabsf(fric) > fabsf(torque))
-					torque = fric;
-				frictionTicks--;
-				if (frictionTicks == 0)
-					frictionCooldown = 100;
+				netTorque = 0.0f;
+				integralPct = 0.0f;
+				compFade = 0.0f;
 			}
-		}
-		else
-		{
-			frictionTicks = 0;
-			frictionCooldown = 0;
-		}
-
-		if (calAccumulate &&
-			fabsf(refVelDegS) > 18.0f &&
-			fabsf(targetAngleDeg - refAngleDeg) > 15.0f &&
-			fabsf(err) < 10.0f)
-		{
-			int32_t idx = electricalIndexFromRaw(parent->encoder.getAngleRaw());
-			calSum[idx] += (int32_t)(torque * 10.0f);
-			if (calCount[idx] < 60000)
-				calCount[idx]++;
-		}
-
-		// Optional stiction-break assist: when the loop is saturated at the
-		// compliance limit, the shaft is stationary and a position error
-		// remains, briefly allow extra torque (capped by torqueLimitPct).
-		if (!calAccumulate && frictionCompPct <= 0.0f &&
-			kickPercent > complianceLimitPct + 0.01f)
-		{
-			if (kickCooldown > 0)
-				kickCooldown--;
-
-			bool saturated = fabsf(springTorque) >= complianceLimitPct * 0.98f;
-			bool stationary = fabsf(fastVelDegS) < 10.0f;
-			bool need = fabsf(err) > 0.2f;
-
-			if (kickTicks == 0 && kickCooldown == 0 && saturated && stationary && need)
+			else
 			{
-				kickTicks = kickMs;
-				if (kickTicks == 0)
-					kickTicks = 1;
-			}
+				float spring = kp * err;
+				if (spring > tlim)
+					spring = tlim;
+				else if (spring < -tlim)
+					spring = -tlim;
 
-			if (kickTicks > 0)
-			{
-				float kick = (torque >= 0.0f ? 1.0f : -1.0f) * kickPercent;
-				if (fabsf(kick) > fabsf(torque))
-					torque = kick;
-				kickTicks--;
-				if (kickTicks == 0)
-					kickCooldown = 200; // 200 ms cooldown
+				float fric = 0.0f;
+				if (frictionCompPct > 0.0f && ae > frictionDeadbandDeg)
+				{
+					float ramp = frictionRampDeg;
+					if (ramp < 0.005f)
+						ramp = 0.005f;
+					float s = (ae - frictionDeadbandDeg) / ramp;
+					if (s > 1.0f)
+						s = 1.0f;
+					fric = (err > 0.0f ? 1.0f : -1.0f) * frictionCompPct * s;
+				}
+
+				// Conditional integration: only while clearly outside the quiet
+				// hold band, below 5 deg/s, and with spring headroom.
+				if (kiPos > 0.0001f && ae > holdEnterDeg &&
+					fabsf(spring) < tlim * 0.90f && fabsf(posVelDegS) < 5.0f)
+				{
+					integralPct += kiPos * err * dt;
+					if (integralPct > integralLimitPct)
+						integralPct = integralLimitPct;
+					else if (integralPct < -integralLimitPct)
+						integralPct = -integralLimitPct;
+				}
+				float damp = kdPos * posVelDegS;
+				netTorque = spring + fric - damp + integralPct;
+				if (netTorque > tlim)
+					netTorque = tlim;
+				else if (netTorque < -tlim)
+					netTorque = -tlim;
+
+				// Fade detent compensation near the reference: full strength
+				// on the plateau, smoothly zero at the reference.
+				float s = ae / y;
+				if (s > 1.0f)
+					s = 1.0f;
+				compFade = s * s * (3.0f - 2.0f * s);
 			}
-		}
-		else
-		{
-			kickTicks = 0;
-			kickCooldown = 0;
 		}
 	}
 	else
 	{
-		torque = torqueSetPct;
+		netTorque = torqueSetPct;
+		if (netTorque > torqueLimitPct)
+			netTorque = torqueLimitPct;
+		else if (netTorque < -torqueLimitPct)
+			netTorque = -torqueLimitPct;
 	}
 
-	// Cogging feed-forward
-	if (coggingCompEnabled && coggingReady)
+	// Angle-indexed detent compensation changes coil current, not the net
+	// commanded shaft torque. The actuator current is capped at 100 % rated.
+	float comp = 0.0f;
+	if (detentCompEnabled && detentTableValid)
+		comp = lookupDetentPct(rawAbs) * compFade;
+
+	float act = netTorque + comp;
+	compSaturated = false;
+	if (act > 100.0f)
 	{
-		int32_t idx = electricalIndexFromRaw(parent->encoder.getAngleRaw());
-		torque += (coggingTable[idx] / 10.0f) * coggingScale;
+		act = 100.0f;
+		compSaturated = true;
 	}
-
-	if (torque > torqueLimitPct)
-		torque = torqueLimitPct;
-	else if (torque < -torqueLimitPct)
-		torque = -torqueLimitPct;
-
-	torqueCmdPct = torque;
-
-	bool forceFloor = positionMode;
-	if (coggingCompEnabled && minCurrentPct > 0.0f)
-		forceFloor = true;
-
-	// Automatic stall pulse: if the position loop is saturated at the
-	// compliance limit and the shaft is stationary, apply a short 50 % pulse in
-	// the error direction (the same perturbation that moves a stuck shaft).
-	if (stallCooldownTicks > 0)
-		stallCooldownTicks--;
-
-	bool stalled = positionMode && fabsf(posError) > 1.0f &&
-				   fabsf(fastVelDegS) < 1.0f &&
-				   fabsf(torque) >= complianceLimitPct * 0.98f;
-	if (stalled && stallPulseTicks == 0 && stallCooldownTicks == 0)
+	else if (act < -100.0f)
 	{
-		stallPulseTicks = 20;
-		stallCooldownTicks = 200;
-	}
-	if (stallPulseTicks > 0)
-	{
-		torque = (posError > 0.0f) ? 50.0f : -50.0f;
-		stallPulseTicks--;
+		act = -100.0f;
+		compSaturated = true;
 	}
 
-	if (torque > torqueLimitPct)
-		torque = torqueLimitPct;
-	else if (torque < -torqueLimitPct)
-		torque = -torqueLimitPct;
-
-	torqueCmdPct = torque;
-	updateCurrentMapping(torque, forceFloor);
-}
-
-/* -------------------------------------------------------------------------- */
-/* Current / load-angle mapping                                               */
-/* -------------------------------------------------------------------------- */
-void TorqueController::updateCurrentMapping(float torquePct, bool forceFloor)
-{
-	float absPct = fabsf(torquePct);
-	bool needCurrent = (absPct > 0.01f) || forceFloor;
-
-	uint8_t newIrun = 0;
-	int32_t lat = 0;
-
-	if (needCurrent)
-	{
-		float ireq = (absPct / 100.0f) * ratedCurrentA;
-		float maxSin = sinf(((float)maxLatSteps * (float)(M_PI / 2.0)) / (float)TORQUE_N_M);
-
-		int i = (int)ceilf((ireq / (ratedCurrentA * maxSin)) * (float)irunMaxForRated);
-		int imin = (int)ceilf((minCurrentPct / 100.0f) * (float)irunMaxForRated);
-		if (i < imin)
-			i = imin;
-		if (i < 1)
-			i = 1;
-		if (i > (int)irunMaxForRated)
-			i = irunMaxForRated;
-
-		float iavail = ((float)i / (float)irunMaxForRated) * ratedCurrentA;
-		float sinL = 0.0f;
-		if (iavail > 0.0f)
-			sinL = ireq / iavail;
-		if (sinL > maxSin)
-			sinL = maxSin;
-
-		lat = (int32_t)(asinf(sinL) * ((float)TORQUE_N_M / (float)(M_PI / 2.0)) + 0.5f);
-		if (lat > (int32_t)maxLatSteps)
-			lat = maxLatSteps;
-		if (torquePct < 0.0f)
-			lat = -lat;
-
-		newIrun = (uint8_t)i;
-	}
-
-	if (newIrun != irun)
-	{
-		parent->driver.setIRUN(newIrun);
-		irun = newIrun;
-	}
-
-	currentA = ((float)irun / (float)irunMaxForRated) * ratedCurrentA;
-	targetLAT = lat;
-}
-
-/* -------------------------------------------------------------------------- */
-/* Step pulse generation                                                      */
-/* -------------------------------------------------------------------------- */
-void TorqueController::setDirection(bool dirHigh)
-{
-	if (dirHigh)
-		dirPin.set();
-	else
-		dirPin.reset();
-}
-
-void TorqueController::dwtDelayCycles(uint32_t cycles)
-{
-#if defined(ARDUINO_ARCH_STM32)
-	uint32_t start = DWT->CYCCNT;
-	while ((DWT->CYCCNT - start) < cycles)
-	{
-	}
-#else
-	(void)cycles;
-#endif
-}
-
-void TorqueController::emitSteps(int32_t count, bool dirHigh)
-{
-	if (count <= 0)
-		return;
-
-	setDirection(dirHigh);
-
-#if defined(ARDUINO_ARCH_STM32)
-	uint32_t half = SystemCoreClock / 1000000UL; // 1 us
-	if (half < 8)
-		half = 8;
-#else
-	uint32_t half = 0;
-#endif
-
-	for (int32_t i = 0; i < count; i++)
-	{
-		stepPin.set();
-		dwtDelayCycles(half);
-		stepPin.reset();
-		dwtDelayCycles(half);
-	}
-}
-
-void TorqueController::emitStepsSlow(int32_t count, bool dirHigh)
-{
-	if (count <= 0)
-		return;
-	setDirection(dirHigh);
-	for (int32_t i = 0; i < count; i++)
-	{
-		stepPin.set();
-		delayMicroseconds(500);
-		stepPin.reset();
-		delayMicroseconds(500);
-	}
-}
-
-/* -------------------------------------------------------------------------- */
-/* Helpers                                                                    */
-/* -------------------------------------------------------------------------- */
-int32_t TorqueController::wrapElectrical(int32_t value) const
-{
-	int32_t v = value % TORQUE_ELECTRICAL_STEPS;
-	if (v > 32)
-		v -= TORQUE_ELECTRICAL_STEPS;
-	else if (v < -32)
-		v += TORQUE_ELECTRICAL_STEPS;
-	return v;
-}
-
-int32_t TorqueController::electricalIndexFromRaw(uint16_t raw) const
-{
-	if (parent == nullptr)
-		return 0;
-	int32_t period = 32768 / (parent->fullSteps / 4);
-	if (period <= 0)
-		return 0;
-	int32_t m = (int32_t)raw % period;
-	if (m < 0)
-		m += period;
-	int32_t idx = (m * COGGING_TABLE_SIZE) / period;
-	if (idx >= (int32_t)COGGING_TABLE_SIZE)
-		idx = COGGING_TABLE_SIZE - 1;
-	return idx;
+	torqueCmdPct = netTorque;
+	compTorquePct = comp;
+	actTorquePct = act;
+	currentA = fabsf(act) * 0.01f * ratedCurrentA;
+	loadAngleDeg = (act >= 0.0f) ? 90.0f : -90.0f;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -552,207 +531,243 @@ bool TorqueController::calibrateElectricalOffset(void)
 	if (parent == nullptr)
 		return false;
 
-	// Hold the current vector with enough current for a reliable move, then
-	// let the rotor settle.
-	parent->driver.setIRUN(10);
-	parent->driver.setPositionCounter(0);
-	parent->driver.writeRegister(XTARGET, 0);
-	delay(600);
+	// Pause timer context (if any) and take direct control of the driver.
+	parent->driver.setDirectCurrents(0, 0);
+	parent->driver.enableDriver(true);
+	delay(5);
 
-	int32_t sum = 0;
-	int n = 0;
-	for (int i = 0; i < 20; i++)
+	const float ampPct = 40.0f;
+	float amp = ampPct * 2.55f;
+
+	// Read an averaged absolute angle; wrap-safe around the first sample.
+	auto readAngleAvg = [this]() -> int32_t
 	{
-		if (parent->encoder.sample())
+		int32_t first = 0;
+		int n = 0;
+		int32_t sum = 0;
+		for (int i = 0; i < 20; i++)
 		{
-			sum += (int32_t)parent->encoder.getAngleRaw();
-			n++;
+			if (parent->encoder.sample())
+			{
+				int32_t r = (int32_t)parent->encoder.getAbsoluteAngleRaw();
+				if (n == 0)
+					first = r;
+				sum += wrapDelta15(r - first);
+				n++;
+			}
+			delay(4);
 		}
-		delay(5);
-	}
+		if (n == 0)
+			return -1;
+		int32_t avg = first + (int32_t)lroundf((float)sum / (float)n);
+		avg %= 32768;
+		if (avg < 0)
+			avg += 32768;
+		return avg;
+	};
 
-	if (n < 5)
-	{
-		parent->driver.setIRUN(0);
-		return false;
-	}
+	// Hold three fixed stator current vectors: 0, +90 and -90 electrical.
+	// The +/-90 equilibria must lie on opposite sides of the 0 equilibrium
+	// with comparable magnitude; otherwise refuse torque mode.
+	parent->driver.setDirectCurrents((int16_t)lroundf(amp), 0);
+	delay(350);
+	int32_t r0 = readAngleAvg();
 
-	elecOffsetRaw = sum / n;
+	parent->driver.setDirectCurrents(0, (int16_t)lroundf(amp));
+	delay(350);
+	int32_t rp = readAngleAvg();
 
-	// Establish the encoder sign with a two-full-step move in each direction.
-	// Require real motion in both directions with opposite signs; otherwise
-	// refuse torque mode rather than risk driving with a wrong commutation.
-	int8_t signCandidate = 0;
-	bool ok = false;
-	for (int attempt = 0; attempt < 2 && !ok; attempt++)
-	{
-		parent->encoder.sample();
-		int32_t before = (int32_t)parent->encoder.getAngleRaw();
+	parent->driver.setDirectCurrents(0, (int16_t)lroundf(-amp));
+	delay(350);
+	int32_t rn = readAngleAvg();
 
-		emitStepsSlow(16, true);
-		delay(400);
-		parent->encoder.sample();
-		parent->encoder.sample();
-		int32_t after = (int32_t)parent->encoder.getAngleRaw();
+	parent->driver.setDirectCurrents(0, 0);
+	delay(5);
+	parent->driver.enableDriver(false);
 
-		emitStepsSlow(16, false);
-		delay(400);
-		parent->encoder.sample();
-		parent->encoder.sample();
-		int32_t end = (int32_t)parent->encoder.getAngleRaw();
-
-		int32_t d1 = after - before;
-		d1 %= 32768;
-		if (d1 > 16384)
-			d1 -= 32768;
-		else if (d1 < -16384)
-			d1 += 32768;
-
-		int32_t d2 = end - after;
-		d2 %= 32768;
-		if (d2 > 16384)
-			d2 -= 32768;
-		else if (d2 < -16384)
-			d2 += 32768;
-
-		if (abs(d1) > 60 && abs(d2) > 30 && ((d1 > 0) != (d2 > 0)))
-		{
-			signCandidate = (d1 > 0) ? 1 : -1;
-			ok = true;
-		}
-		else
-		{
-			delay(200);
-		}
-	}
-
-	parent->driver.setIRUN(0);
-	CP = 0;
-	RP = 0;
-	targetLAT = 0;
-	irun = 0;
-	loadAngleDeg = 0.0f;
-
-	if (!ok)
+	if (r0 < 0 || rp < 0 || rn < 0)
 		return false;
 
-	elecSign = signCandidate;
-	// angleMoved accumulates with the opposite sign to the raw angle; align the
-	// position/velocity path with the fast-loop RP convention.
-	positionSign = -elecSign;
-	// Record the driver's actual microstep-counter phase at CP = 0, so the
-	// slow loop can keep CP locked to the real current vector.
-	CP = 0;
-	mscntOffset = (int8_t)((parent->driver.readMSCNT() >> 4) & 0x3F);
+	int32_t dp = wrapDelta15(rp - r0);
+	int32_t dn = wrapDelta15(rn - r0);
+	int32_t expected = 32768 / ((parent->fullSteps > 0) ? (int32_t)parent->fullSteps : 200);
+	int32_t minMove = expected / 5; // 0.2 full step minimum
+	if (minMove < 8)
+		minMove = 8;
+
+	// Opposite signs, both moving at least 20 % of a full step, and balanced
+	// magnitudes (0.35..2.8 ratio) reject a stuck or ambiguous rotor.
+	if ((dp > 0) == (dn > 0))
+		return false;
+	if (abs(dp) < minMove || abs(dn) < minMove)
+		return false;
+	int32_t magMax = (abs(dp) > abs(dn)) ? abs(dp) : abs(dn);
+	int32_t magMin = (abs(dp) < abs(dn)) ? abs(dp) : abs(dn);
+	if ((float)magMin < 0.35f * (float)magMax)
+		return false;
+
+	// Estimate the true zero from the 0-vector reading and the midpoint of
+	// the two +/-90 readings to reduce friction/detent bias.
+	int32_t mid = rp + wrapDelta15(rn - rp) / 2;
+	mid %= 32768;
+	if (mid < 0)
+		mid += 32768;
+	int32_t centerDelta = wrapDelta15(mid - r0);
+	int32_t center = r0 + centerDelta / 2;
+	center %= 32768;
+	if (center < 0)
+		center += 32768;
+
+	polePeriods = (int32_t)parent->fullSteps / 4;
+	if (polePeriods < 1)
+		polePeriods = 50;
+	// Quiet hold band scaled to the motor geometry: 0.18 full step enter,
+	// 0.27 full step exit (0.324/0.486 deg for a 200-step motor).
+	if (parent->fullSteps > 0)
+	{
+		holdEnterDeg = 0.18f * 360.0f / (float)parent->fullSteps;
+		holdExitDeg = 1.5f * holdEnterDeg;
+	}
+	elecZeroRaw = (uint16_t)center;
+	electroSign = (dp > 0) ? 1 : -1;
+	elecOffsetRad = -(float)electroSign * (float)polePeriods * (2.0f * (float)M_PI) *
+					((float)center / 32768.0f);
+	// Normalise offset to [-pi, pi) for numerical cleanliness.
+	while (elecOffsetRad >= (float)M_PI)
+		elecOffsetRad -= 2.0f * (float)M_PI;
+	while (elecOffsetRad < -(float)M_PI)
+		elecOffsetRad += 2.0f * (float)M_PI;
+
+	resetTrackingFromEncoder();
 	return true;
 }
 
 bool TorqueController::calibrateCogging(void)
 {
-	if (parent == nullptr || !running)
+	if (parent == nullptr || !running || !outputsEnabled || positionMode == false)
+		return false;
+	if (!parent->encoder.sample())
 		return false;
 
-	memset(calSum, 0, sizeof(calSum));
-	memset(calCount, 0, sizeof(calCount));
+	static int32_t sum[TORQUE_DETENT_BINS];
+	static uint16_t cnt[TORQUE_DETENT_BINS];
+	memset(sum, 0, sizeof(sum));
+	memset(cnt, 0, sizeof(cnt));
+
+	bool savedComp = detentCompEnabled;
+	detentCompEnabled = false;
+
+	// Slow self-driven forward/reverse sweeps. The signed average of the
+	// commanded torque at the same absolute angle cancels Coulomb friction
+	// and leaves the angle-periodic load torque. This is a fallback for an
+	// uncoupled motor; the rig calibration uses the coupling torque sensor.
+	float startPos = getPositionDeg();
+	const float sweepDeg = 720.0f;
+	const float rateDegS = 30.0f;
+	const uint32_t stepUs = 1000;
+	const uint32_t stepsFwd = (uint32_t)(sweepDeg / rateDegS * 1000.0f);
+	uint32_t lastStep = micros();
 
 	// Save state
-	bool wasPosition = positionMode;
 	float savedMaxVel = maxVelDegS;
 	float savedMaxAcc = maxAccDegS2;
 	float savedCompliance = complianceLimitPct;
-	float savedKp = kpPos;
-	float savedKd = kdPos;
 	float savedKi = kiPos;
-	float savedTarget = targetAngleDeg;
-	float savedRef = refAngleDeg;
-	float savedRefVel = refVelDegS;
-	float savedIntegral = integralDeg;
-	bool savedComp = coggingCompEnabled;
-
-	// Slow position trajectory; the torque needed to follow it contains the
-	// cogging ripple. Forward and reverse passes are averaged so friction
-	// cancels and the position-dependent cogging remains.
-	coggingCompEnabled = false;
-	positionMode = true;
-	maxVelDegS = 25.0f;
-	maxAccDegS2 = 150.0f;
-	complianceLimitPct = 50.0f;
-	kpPos = 5.0f;
-	kdPos = 0.2f;
+	bool savedImmediate = immediateRef;
+	immediateRef = true;
 	kiPos = 0.0f;
+	maxVelDegS = 1000.0f;
+	maxAccDegS2 = 100000.0f;
+	complianceLimitPct = 50.0f;
 
-	float start = getPositionDeg();
-	refAngleDeg = start;
-	refVelDegS = 0.0f;
-	integralDeg = 0.0f;
-	targetAngleDeg = start + 720.0f;
+	float ref = startPos;
+	setPositionImmediate(ref);
+	delay(200);
 
-	delay(500);
-	calAccumulate = true;
-	uint32_t calStart = millis();
-	while (fabsf(getPositionDeg() - targetAngleDeg) > 5.0f && (millis() - calStart) < 60000UL)
+	for (int pass = 0; pass < 2; pass++)
 	{
-		delay(5);
-	}
-	calAccumulate = false;
-	bool forwardOk = fabsf(getPositionDeg() - targetAngleDeg) < 15.0f;
-	delay(500);
-
-	targetAngleDeg = start;
-	calAccumulate = true;
-	calStart = millis();
-	while (fabsf(getPositionDeg() - targetAngleDeg) > 5.0f && (millis() - calStart) < 60000UL)
-	{
-		delay(5);
-	}
-	calAccumulate = false;
-	bool reverseOk = fabsf(getPositionDeg() - targetAngleDeg) < 15.0f;
-	delay(500);
-
-	int32_t total = 0;
-	int32_t count = 0;
-	for (uint16_t i = 0; i < COGGING_TABLE_SIZE; i++)
-	{
-		if (calCount[i] > 2)
+		float dir = (pass == 0) ? 1.0f : -1.0f;
+		float target = startPos + dir * sweepDeg;
+		lastStep = micros();
+		while ((target - ref) * dir > 0.0f)
 		{
-			calTable[i] = (int16_t)(calSum[i] / (int32_t)calCount[i]);
-			total += calTable[i];
-			count++;
+			uint32_t now = micros();
+			if ((uint32_t)(now - lastStep) >= stepUs)
+			{
+				lastStep = now;
+				ref += dir * rateDegS * 0.001f;
+				setPositionImmediate(ref);
+			}
+			// Record once the reference has ramped away from the endpoints.
+			if (fabsf(ref - startPos) > 5.0f && fabsf(ref - target) > 5.0f)
+			{
+				int16_t q = (int16_t)(torqueCmdPct * 10.0f);
+				uint16_t idx = (uint16_t)(lastRawAbs >> 4) & (TORQUE_DETENT_BINS - 1);
+				if (cnt[idx] < 60000)
+				{
+					sum[idx] += q;
+					cnt[idx]++;
+				}
+			}
 		}
-		else
-		{
-			calTable[i] = 0;
-		}
+		delay(150);
 	}
 
-	bool ok = forwardOk && reverseOk && (count > 0);
+	// Build table with coverage check.
+	uint16_t covered = 0;
+	int64_t total = 0;
+	int64_t totalCnt = 0;
+	for (uint16_t i = 0; i < TORQUE_DETENT_BINS; i++)
+	{
+		if (cnt[i] >= 4)
+		{
+			covered++;
+			total += sum[i];
+			totalCnt += cnt[i];
+		}
+	}
+	bool ok = (covered > (TORQUE_DETENT_BINS * 3 / 4));
 	if (ok)
 	{
-		int32_t mean = total / count;
-		for (uint16_t i = 0; i < COGGING_TABLE_SIZE; i++)
+		float meanQ = (float)total / (float)totalCnt; // in 0.1 % units
+		// Circular 3-bin smoothing through a small temporary line buffer.
+		static int16_t tmp[TORQUE_DETENT_BINS];
+		memset(tmp, 0, sizeof(tmp));
+		for (uint16_t i = 0; i < TORQUE_DETENT_BINS; i++)
 		{
-			coggingTable[i] = (int16_t)(-(calTable[i] - mean));
+			if (cnt[i] >= 4)
+			{
+				int16_t q = (int16_t)((float)sum[i] / (float)cnt[i]);
+				int16_t compQ = (int16_t)lroundf(-((float)q - meanQ));
+				tmp[i] = compQ;
+			}
+			else
+			{
+				tmp[i] = 0;
+			}
 		}
-		coggingReady = true;
-		// Leave compensation disabled until explicitly enabled by the user.
-		coggingCompEnabled = false;
+		for (uint16_t i = 0; i < TORQUE_DETENT_BINS; i++)
+		{
+			uint16_t im = (uint16_t)((i + TORQUE_DETENT_BINS - 1) & (TORQUE_DETENT_BINS - 1));
+			uint16_t ip = (uint16_t)((i + 1) & (TORQUE_DETENT_BINS - 1));
+			if (cnt[i] >= 4)
+			{
+				float v = ((float)tmp[im] + 2.0f * (float)tmp[i] + (float)tmp[ip]) * 0.25f;
+				detentTable[i] = (int16_t)lroundf(v * 10.0f); // 0.1 % -> 0.01 %
+			}
+		}
+		detentTableValid = true;
 	}
 
+	detentCompEnabled = savedComp && ok ? savedComp : false;
 	// Restore state
-	positionMode = wasPosition;
+	immediateRef = savedImmediate;
 	maxVelDegS = savedMaxVel;
 	maxAccDegS2 = savedMaxAcc;
 	complianceLimitPct = savedCompliance;
-	kpPos = savedKp;
-	kdPos = savedKd;
 	kiPos = savedKi;
-	targetAngleDeg = savedTarget;
-	refAngleDeg = savedRef;
-	refVelDegS = savedRefVel;
-	integralDeg = savedIntegral;
-	if (!ok)
-		coggingCompEnabled = savedComp;
-
+	integralPct = 0.0f;
+	targetAngleDeg = refAngleDeg = startPos;
 	return ok;
 }
 
@@ -766,6 +781,7 @@ void TorqueController::setTorquePercent(float percent)
 	else if (percent < -100.0f)
 		percent = -100.0f;
 	positionMode = false;
+	immediateRef = false;
 	torqueSetPct = percent;
 }
 
@@ -784,7 +800,11 @@ void TorqueController::setComplianceTorque(float percent)
 		percent = 0.0f;
 	if (percent > 100.0f)
 		percent = 100.0f;
-	complianceLimitPct = percent;
+	if (fabsf(percent - complianceLimitPct) > 0.001f)
+	{
+		complianceLimitPct = percent;
+		integralPct = 0.0f; // bump-less limit changes: drop old trim
+	}
 }
 
 void TorqueController::setMinCurrent(float percent)
@@ -801,12 +821,28 @@ void TorqueController::setPositionDeg(float degrees)
 	if (!positionMode)
 	{
 		positionMode = true;
-		lastPosDeg = getPositionDeg();
-		refAngleDeg = lastPosDeg;
+		refAngleDeg = getPositionDeg();
 		refVelDegS = 0.0f;
-		integralDeg = 0.0f;
+		integralPct = 0.0f;
 	}
+	immediateRef = false;
+	holdLatched = false;
 	targetAngleDeg = degrees;
+}
+
+void TorqueController::setPositionImmediate(float degrees)
+{
+	if (!positionMode)
+	{
+		positionMode = true;
+		refVelDegS = 0.0f;
+		integralPct = 0.0f;
+	}
+	immediateRef = true;
+	holdLatched = false;
+	targetAngleDeg = degrees;
+	refAngleDeg = degrees;
+	refVelDegS = 0.0f;
 }
 
 void TorqueController::setPositionGains(float kp, float kd, float ki)
@@ -814,58 +850,7 @@ void TorqueController::setPositionGains(float kp, float kd, float ki)
 	kpPos = kp;
 	kdPos = kd;
 	kiPos = ki;
-}
-
-void TorqueController::setCoggingComp(bool enable)
-{
-	coggingCompEnabled = enable && coggingReady;
-}
-
-void TorqueController::setCoggingScale(float scale)
-{
-	coggingScale = scale;
-}
-
-void TorqueController::setStictionKick(float percent, uint16_t milliseconds)
-{
-	if (percent < 0.0f)
-		percent = 0.0f;
-	if (percent > 100.0f)
-		percent = 100.0f;
-	kickPercent = percent;
-	kickMs = (milliseconds == 0) ? 1 : milliseconds;
-	kickTicks = 0;
-	kickCooldown = 0;
-}
-
-void TorqueController::setFrictionComp(float percent, uint16_t milliseconds)
-{
-	if (percent < 0.0f)
-		percent = 0.0f;
-	if (percent > 100.0f)
-		percent = 100.0f;
-	frictionCompPct = percent;
-	frictionMs = (milliseconds == 0) ? 1 : milliseconds;
-	frictionTicks = 0;
-	frictionCooldown = 0;
-}
-
-void TorqueController::zeroPosition(void)
-{
-	if (parent == nullptr)
-		return;
-	posZeroOffsetDeg = parent->encoder.getAngleMoved();
-	targetAngleDeg = 0.0f;
-	refAngleDeg = 0.0f;
-	refVelDegS = 0.0f;
-	integralDeg = 0.0f;
-	lastPosDeg = 0.0f;
-}
-
-void TorqueController::setMaxVelAcc(float velDegPerSec, float accDegPerSec2)
-{
-	maxVelDegS = fabsf(velDegPerSec);
-	maxAccDegS2 = fabsf(accDegPerSec2);
+	useManualKp = true;
 }
 
 void TorqueController::setResponse(uint8_t level)
@@ -875,11 +860,91 @@ void TorqueController::setResponse(uint8_t level)
 	if (level > 5)
 		level = 5;
 
-	static const float kpTable[5] = {8.0f, 9.0f, 10.0f, 12.0f, 14.0f};
-	static const float kiTable[5] = {0.5f, 0.5f, 0.5f, 0.6f, 0.7f};
-	kpPos = kpTable[level - 1];
-	kdPos = 0.0f;
+	// Automatic stiffness (T_limit / yield band) with preset integral trim.
+	static const float kiTable[5] = {2.0f, 3.5f, 5.0f, 6.5f, 8.0f};
+	static const float kdTable[5] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+	useManualKp = false;
 	kiPos = kiTable[level - 1];
+	kdPos = kdTable[level - 1];
+}
+
+void TorqueController::setCoggingComp(bool enable)
+{
+	detentCompEnabled = enable;
+}
+
+void TorqueController::setCoggingScale(float scale)
+{
+	detentScale = scale;
+}
+
+void TorqueController::setStictionKick(float percent, uint16_t milliseconds)
+{
+	(void)percent;
+	(void)milliseconds;
+	// Removed from the strict torque policy; kept for API compatibility.
+}
+
+void TorqueController::setFrictionComp(float percent, uint16_t milliseconds)
+{
+	(void)percent;
+	(void)milliseconds;
+	// Removed from the strict torque policy; kept for API compatibility.
+}
+
+void TorqueController::setStictionComp(float percent, float deadbandDeg, float rampDeg)
+{
+	if (percent < 0.0f)
+		percent = 0.0f;
+	if (percent > 100.0f)
+		percent = 100.0f;
+	if (deadbandDeg < 0.0f)
+		deadbandDeg = 0.0f;
+	if (deadbandDeg > 5.0f)
+		deadbandDeg = 5.0f;
+	if (rampDeg < 0.005f)
+		rampDeg = 0.005f;
+	frictionCompPct = percent;
+	frictionDeadbandDeg = deadbandDeg;
+	frictionRampDeg = rampDeg;
+}
+
+void TorqueController::setHoldBand(float enterDeg, float exitDeg)
+{
+	if (enterDeg < 0.0f)
+		enterDeg = 0.0f;
+	if (enterDeg > 2.0f)
+		enterDeg = 2.0f;
+	if (exitDeg < 0.0f)
+		exitDeg = enterDeg * 2.0f;
+	if (exitDeg < enterDeg)
+		exitDeg = enterDeg;
+	holdEnterDeg = enterDeg;
+	holdExitDeg = exitDeg;
+}
+
+void TorqueController::zeroPosition(void)
+{
+	if (parent == nullptr)
+		return;
+	noInterrupts();
+	zeroCounts = mechCounts;
+	targetAngleDeg = 0.0f;
+	refAngleDeg = 0.0f;
+	refVelDegS = 0.0f;
+	immediateRef = false;
+	integralPct = 0.0f;
+	posVelDegS = 0.0f;
+	posHatDeg = 0.0f;
+	posHatInit = 1;
+	holdLatched = false;
+	interrupts();
+}
+
+void TorqueController::setMaxVelAcc(float velDegPerSec, float accDegPerSec2)
+{
+	maxVelDegS = fabsf(velDegPerSec);
+	maxAccDegS2 = fabsf(accDegPerSec2);
 }
 
 void TorqueController::setRated(float t, float i)
@@ -889,25 +954,81 @@ void TorqueController::setRated(float t, float i)
 	if (i > 0.0f)
 		ratedCurrentA = i;
 
-	// Convert the motor's rated current to the driver's IRUN scale.
 	float ir = (ratedCurrentA / TORQUE_DRIVER_MAX_CURRENT_A) * 31.0f;
 	if (ir < 1.0f)
 		ir = 1.0f;
 	else if (ir > 31.0f)
 		ir = 31.0f;
-	irunMaxForRated = (uint8_t)(ir + 0.5f);
+	uint8_t newIrun = (uint8_t)(ir + 0.5f);
+	if (newIrun != irunMaxForRated)
+	{
+		irunMaxForRated = newIrun;
+		if (initialized && parent != nullptr)
+			parent->driver.setDirectCurrentLimit(irunMaxForRated);
+	}
+}
+
+void TorqueController::setYieldBandDeg(float deg)
+{
+	if (deg < 0.02f)
+		deg = 0.02f;
+	yieldBandDeg = deg;
+}
+void TorqueController::setFullSteps(uint16_t fullSteps)
+{
+	if (fullSteps < 4)
+		return;
+	int32_t newPolePeriods = (int32_t)fullSteps / 4;
+	if (newPolePeriods < 1 || newPolePeriods == polePeriods)
+		return;
+	polePeriods = newPolePeriods;
+	// Keep the calibrated rotor electrical zero: recompute the phase offset
+	// for the new pole count using the raw angle recorded at calibration.
+	elecOffsetRad = -(float)electroSign * (float)polePeriods * (2.0f * (float)M_PI) *
+					((float)elecZeroRaw / 32768.0f);
+	while (elecOffsetRad >= (float)M_PI)
+		elecOffsetRad -= 2.0f * (float)M_PI;
+	while (elecOffsetRad < -(float)M_PI)
+		elecOffsetRad += 2.0f * (float)M_PI;
+}
+
+void TorqueController::setDetentEntry(uint16_t idx, int16_t value)
+{
+	if (idx < TORQUE_DETENT_BINS)
+		detentTable[idx] = value;
+}
+
+void TorqueController::clearDetentTable(void)
+{
+	memset(detentTable, 0, sizeof(detentTable));
+	detentTableValid = false;
+}
+
+void TorqueController::setDetentTableValid(bool valid)
+{
+	detentTableValid = valid;
 }
 
 float TorqueController::getPositionDeg(void)
 {
-	if (parent == nullptr)
-		return 0.0f;
-	return positionSign * (parent->encoder.getAngleMoved() - posZeroOffsetDeg);
+	return (float)((int32_t)mechCounts - zeroCounts) * (360.0f / 32768.0f);
 }
 
 float TorqueController::getTargetErrorDeg(void)
 {
 	return targetAngleDeg - getPositionDeg();
+}
+
+float TorqueController::getElectricalAngleDeg(void) const
+{
+	float thetaE = (float)electroSign * (float)polePeriods * (2.0f * (float)M_PI) *
+					   ((float)lastRawAbs / 32768.0f) +
+				   elecOffsetRad;
+	float deg = thetaE * (180.0f / (float)M_PI);
+	deg = fmodf(deg, 360.0f);
+	if (deg < 0.0f)
+		deg += 360.0f;
+	return deg;
 }
 
 int16_t TorqueController::getMSCURACT_A(void)

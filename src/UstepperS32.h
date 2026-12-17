@@ -409,8 +409,24 @@ class UstepperS32
 	/** Set the safety torque limit in percent of rated torque. */
 	void setTorqueLimit(float percent);
 
-	/** Set the maximum torque the position loop may apply (compliant hold). */
+	/** Set the maximum torque the position loop may apply (compliant hold).
+	 *  This is a strict ceiling: the position policy is a spring inside the
+	 *  yield band and a constant torque of this value outside it. */
 	void setComplianceTorque(float percent);
+
+	/** Set the yield band in mechanical degrees (spring transition width). */
+	void setTorqueYieldBand(float degrees);
+
+	/** Load/clear the full-revolution detent compensation table. */
+	void setCoggingEntry(uint16_t index, int16_t value);
+	void clearCoggingTable(void);
+	void setCoggingTableValid(bool valid);
+	void setCoggingScale(float scale);
+
+	/** Zero coil currents and disable the driver outputs (high-Z). */
+	void freewheelTorque(void);
+	/** Re-enable the driver outputs with zero current after freewheelTorque(). */
+	void enableTorqueOutputs(void);
 
 	/** Set the minimum current floor used in position/cogging mode (percent of rated current). */
 	void setMinCurrent(float percent);
@@ -431,6 +447,12 @@ class UstepperS32
 	/** Continuous Coulomb-friction compensation while the shaft is stationary
 	 *  (percent of rated torque; 0 = off). Helps the spring return to zero. */
 	void setFrictionComp(float percent, uint16_t milliseconds = 2);
+
+	/** Continuous Coulomb friction feed-forward inside the yield band. */
+	void setStictionComp(float percent, float deadbandDeg = 0.1f, float rampDeg = 0.2f);
+
+	/** Quiet hold band: zero drive inside enterDeg until |error| exceeds exitDeg. */
+	void setHoldBand(float enterDeg, float exitDeg = -1.0f);
 
 	/** Run the cogging calibration routine (motor must be unloaded). */
 	bool calibrateCogging(void);
