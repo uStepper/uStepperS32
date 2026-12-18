@@ -138,12 +138,14 @@ step as threshold.
 
 | Example | What it demonstrates |
 |---|---|
-| `examples/torqueMode` | direct torque command `t<pct>`, limit, motor setup |
-| `examples/compliantPosition` | yield-band / strict plateau hold (`p/l/y/m/g/k`) |
-| `examples/coggingCompensation` | self-driven detent calibration and on/off comparison |
-| `examples/encoderCalibrate` | encoder linearization calibration (NORMAL mode) |
+| `examples/02_Control/BasicTorque` | minimal fixed torque cycle, no serial menu |
+| `examples/02_Control/CompliantPosition` | minimal fixed position hold/return test, no serial menu |
+| `examples/04_Advanced/TorqueControlTuning` | serial tuning: `t<pct>`, limit, motor setup |
+| `examples/04_Advanced/CompliantPositionTuning` | serial tuning: yield-band / strict plateau hold (`p/l/y/m/g/k`) |
+| `examples/04_Advanced/CoggingCompensation` | self-driven detent calibration and on/off comparison (`c/o0/o1`) |
+| `examples/02_Control/EncoderCalibration` | encoder linearization calibration (NORMAL mode) |
 | `tools/torqueRig` + `tools/torque_rig.py` | two-board test stand firmware and host calibration/validation |
-| `tools/torqueManualTest` | ready-to-run COM4 manual test: 40 % strict limit, Kp 12/Ki 5, built-in COM4 compensation with `o0`/`o1` toggle |
+| `tools/torqueManualTest` | bench manual test firmware: 40 % strict limit, Kp=6/Ki=5, quiet hold band, COM4 compensation embedded |
 
 ## Build and upload
 

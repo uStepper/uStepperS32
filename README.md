@@ -5,6 +5,38 @@ The library is supported and tested with in Arduino IDE 1.8.15.
 
 For more information, visit www.ustepper.com
 
+## Choosing a control mode
+
+| Mode | Use it for | Notes |
+|---|---|---|
+| `NORMAL` | Simple moves, speed/direction control | Default step/direction motion controller |
+| `TORQUE` | Encoder-based position control, torque-limited compliance, direct torque | Recommended for encoder-based control (direct-current vector drive) |
+| `DROPIN` | Drop-in StepStick-compatible closed-loop operation | Compatibility feature for existing controller boards |
+| `CLOSEDLOOP` | Legacy encoder correction around the TMC ramp generator | Deprecated; new designs should use `TORQUE` with `setPosition()` |
+
+## Example overview
+
+The examples are grouped by purpose:
+
+- `01_Basics` — fixed upload-and-run examples with no serial commands:
+  `BasicMove`, `ContinuousRotation`
+- `02_Control` — minimal control examples:
+  `BasicTorque`, `CompliantPosition`, `EncoderCalibration`
+- `03_Applications` — complete application and interface examples:
+  `DropIn`, `RC_Position`, `RC_Speed`, `RobotArm`, `GyroBalance`,
+  `ModbusSlave`, `ModbusMasterBounce`, `WifiGui`
+- `04_Advanced` — tuning, calibration and sensorless/stall features:
+  `CompliantPositionTuning`, `TorqueControlTuning`, `CoggingCompensation`,
+  `LimitDetection`, `StallGuardIsStalled`, `StallGuardSensitivityCalibration`,
+  `EncoderStallDetection`, `EncoderStallSensitivityCalibration`
+
+The legacy `closedLoop` sketch is kept for reference at
+`extras/legacy_examples/closedLoop` (outside the Arduino examples menu).
+`CLOSEDLOOP` mode still works for compatibility but is deprecated; for new
+position-control designs use `CompliantPosition` and `TORQUE` mode.
+
+Torque control documentation: [`docs/TORQUE_CONTROL.md`](docs/TORQUE_CONTROL.md).
+
 ## How to program
 
 **Follow this after completing the installation section further down.**
@@ -80,6 +112,13 @@ Dropin feature is currently in beta version, and therefore has a few quirks:
 - the CLI interface in serial monitor works to change the different settings while running, however it is currently not possible to store the settings persistently during power cycles. so right now, the PID values found during tuning using the CLI needs to be added to the dropin sketch and reuploaded to be persistent between power cycles.
 
 ## Change Log
+Version 1.4.0:
+	- Reorganized examples into Basics, Control, Applications and Advanced folders
+	- Added minimal BasicMove, BasicTorque and CompliantPosition examples
+	- Simplified ContinuousRotation and CoggingCompensation; consolidated encoder calibration example
+	- Moved legacy closedLoop example to extras/legacy_examples; documented CLOSEDLOOP mode as deprecated
+	- Added README control-mode and example overview
+
 Version 1.3.1:
 	- Fixed position-mode torque output shutting off after fast external back-driving (runaway supervisor false trip)
 	- Added output re-enable/fault visibility to the manual test firmware
