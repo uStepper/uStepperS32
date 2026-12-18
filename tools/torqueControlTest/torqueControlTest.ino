@@ -2,7 +2,7 @@
  * ADVANCED torque / compliant position test harness for uStepper S32.
  *
  * This is a development/test tool, not a getting-started example. Use
- * examples/torqueMode or examples/compliantPosition for normal use.
+ * examples/02_Control/BasicTorque or examples/02_Control/CompliantPosition for normal use.
  *
  * Serial protocol (115200 baud, USB CDC):
  *   t<pct>        torque command, -100..+100 % of rated torque

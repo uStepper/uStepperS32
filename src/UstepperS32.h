@@ -33,7 +33,7 @@ class UstepperS32;
 
 #define NORMAL 0	   /**< Value defining normal mode*/
 #define DROPIN 1	   /**< Value defining dropin mode for 3d printer/CNC controller boards*/
-#define CLOSEDLOOP 2   /**< Value defining closed loop mode for normal library functions*/
+#define CLOSEDLOOP 2   /**< Legacy closed-loop mode (deprecated: use TORQUE mode with the position API instead) */
 #define TORQUE 3	   /**< Value defining encoder-based torque/servo control mode*/
 #define PID CLOSEDLOOP /**< Value defining PID mode for normal library functions. only here for backwards compatibility*/
 
