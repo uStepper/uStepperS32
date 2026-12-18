@@ -12,9 +12,9 @@
  *   s        status / summary
  *   h        help
  *
- * The table is stored in RAM only and is not saved to flash. For higher
- * accuracy on a back-to-back test stand, see tools/torqueRig and
- * tools/torque_rig.py. Motor defaults: 200 steps, 0.42 N.m, 1.7 A.
+ * The table is stored in RAM only and is not saved to flash. Results are
+ * specific to this motor and mechanical assembly; compare o0/o1 before relying
+ * on it. Motor defaults: 200 steps, 0.42 N.m, 1.7 A.
  *
  * (C) uStepper ApS - www.ustepper.com
  * Released under Creative Commons Attribution-NonCommercial-ShareAlike 4.0

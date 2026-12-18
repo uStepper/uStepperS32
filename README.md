@@ -112,6 +112,10 @@ Dropin feature is currently in beta version, and therefore has a few quirks:
 - the CLI interface in serial monitor works to change the different settings while running, however it is currently not possible to store the settings persistently during power cycles. so right now, the PID values found during tuning using the CLI needs to be added to the dropin sketch and reuploaded to be persistent between power cycles.
 
 ## Change Log
+Version 1.4.1:
+	- Removed internal two-motor rig calibration instructions from the user-facing torque-control documentation
+	- Clarified single-motor CoggingCompensation usage and build/upload instructions
+
 Version 1.4.0:
 	- Reorganized examples into Basics, Control, Applications and Advanced folders
 	- Added minimal BasicMove, BasicTorque and CompliantPosition examples
@@ -127,7 +131,7 @@ Version 1.3.0:
 	- Reworked TORQUE mode to TMC5130 direct-current vector control with three-vector electrical calibration
 	- Added strict yield-band/plateau compliant position policy with quiet hold band and near-target detent compensation fade-out
 	- Added alpha-beta velocity observer, detent table APIs, friction feed-forward options and hold-band tuning
-	- Added rig calibration/validation tools and manual compliant-position test firmware
+	- Added torque-control test and validation tooling
 	- Fixed near-target oscillation and encoder/commutation robustness issues in torque control
 
 Version 1.2.0:

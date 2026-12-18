@@ -77,36 +77,17 @@ T_coil  = clamp(T_net + comp(theta), +/- 100 %)
 If compensation cannot fit inside 100 % rated current the `isCompSaturated()`
 flag is set; the net shaft torque request is not increased.
 
-The table is calibrated at a chosen operating torque on the back-to-back rig
-(see below). On the two test motors the dominant cogging order for a 200-step
-motor is 200 cycles/rev (one full step = 1.8 deg), plus 400/600/800 harmonics.
-The rig calibration script fits those orders and iterates against the measured
-coupling torque. Tables are stored in RAM only (`setDetentEntry`,
-`setDetentTableValid`, `setCoggingComp`); they are not persisted in flash.
-`calibrateCogging()` remains as a self-driven fallback for an unloaded,
-uncoupled motor.
+Compensation is optional and disabled by default. A table describes one
+specific motor and mechanical assembly, so it must be regenerated if the motor,
+encoder or coupling/mounting changes. The self-driven calibration in the
+`CoggingCompensation` example works with a single unloaded motor: it turns the
+shaft forward and back to estimate the angle-dependent torque and leaves the
+compensation off until you explicitly enable it. Compare `o0` and `o1` on your
+own assembly before relying on it.
 
-### Rig-based calibration (recommended)
-
-The two motors are coupled through a slightly compliant coupling; with both
-encoders the twist `p_A + p_B` is proportional to transmitted torque
-(measured in-situ stiffness about 0.45-0.5 Nm/deg with a substantial tare /
-low-order encoder term). Procedure used with `tools/torqueRig` firmware:
-
-1. Initialize each board in turn (`I`) with the other board freewheeled.
-2. Put the DUT in constant torque mode (e.g. `t40`) and the other board in
-   position mode (`g3`, `l100`, `y2`). Sweep the shaft slowly (`B90,30000,1`)
-   and record both streams at 200 Hz.
-3. Fit the detent-order harmonics of the coupling twist against the DUT's own
-   absolute encoder angle.
-4. Compute the compensation harmonics (`T_comp = -T_ripple`) and upload the
-   2048-entry table (`T<start>,...`, `Y1`, `o1`).
-5. Repeat, measure the residual and refine (`tools/torque_rig.py
-   torque-validate`).
-
-Because the ripple depends somewhat on current, calibrate at the torque level
-where the application needs the flattest plateau (40 % was used here, with
-`tools/calibration/com4_detent.json` and `com3_detent.json`).
+Tables are stored in RAM only (`setDetentEntry`, `setDetentTableValid`,
+`setCoggingComp`) and are not persisted in flash; `calibrateCogging()` must be
+run again after a reset unless your application loads a table itself.
 
 ## API summary
 
@@ -144,28 +125,12 @@ step as threshold.
 | `examples/04_Advanced/CompliantPositionTuning` | serial tuning: yield-band / strict plateau hold (`p/l/y/m/g/k`) |
 | `examples/04_Advanced/CoggingCompensation` | self-driven detent calibration and on/off comparison (`c/o0/o1`) |
 | `examples/02_Control/EncoderCalibration` | encoder linearization calibration (NORMAL mode) |
-| `tools/torqueRig` + `tools/torque_rig.py` | two-board test stand firmware and host calibration/validation |
-| `tools/torqueManualTest` | bench manual test firmware: 40 % strict limit, Kp=6/Ki=5, quiet hold band, COM4 compensation embedded |
 
 ## Build and upload
 
-```powershell
-arduino-cli compile --fqbn 'uStepperSTM32Boards:stm32:uStepperSTM32:pnum=USTEPPER_S32,upload_method=hidMethod,usb=CDCgen,xserial=generic' --library 'D:\Onedrive\Dokumenter\GitHub\uStepperS32code' tools\torqueRig
-arduino-cli upload -p COM3 --fqbn 'uStepperSTM32Boards:stm32:uStepperSTM32:pnum=USTEPPER_S32,upload_method=hidMethod,usb=CDCgen,xserial=generic' --input-dir build
-```
-
-The sketch must call `Serial.begin()` (USB CDC is used for the touchless
-upload reset). Both test boards now have the standard uStepper HID bootloader
-installed; the ROM DFU loader remains available via the boot/reset buttons.
-
-## Rig host tool
-
-```powershell
-python tools\torque_rig.py init
-python tools\torque_rig.py position-test --dut COM4 --act COM3
-python tools\torque_rig.py torque-validate --dut COM4 --act COM3 --map tools\calibration\com4_detent.json
-python tools\torque_rig.py position-backdrive --dut COM4 --act COM3
-```
-
-See `docs/TORQUE_CONTROL_VALIDATION.md` for the benchmark procedure and the
-measured results on the two test motors.
+Upload a single-motor example such as `examples/02_Control/CompliantPosition`
+with the Arduino IDE (select **uStepper S32** and **HID Bootloader 2.2** under
+Tools), or with `arduino-cli` for your board/port. The sketch must call
+`Serial.begin()` because USB CDC is used for the touchless upload reset. Keep
+the shaft free and stationary during reset so the electrical-angle calibration
+can complete.

@@ -21,7 +21,7 @@
  *
  * Manual stiffness is capped automatically in the default presets so the
  * control stays stable; the plateau still starts at the limit. Use the
- * CoggingCompensation example / rig calibration to remove detent ripple.
+ * CoggingCompensation example to reduce detent ripple.
  *
  * Rated torque/current defaults: 0.42 N.m / 1.7 A.
  */
