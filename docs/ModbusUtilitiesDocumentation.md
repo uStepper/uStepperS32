@@ -1,93 +1,101 @@
 # Modbus Register Description for uStepper S32
 
 ## Connection
-On uStepper S32 the Modbus interface is pre-defined to be situated at Serial 2 pins D4 and D5. The interface directly on the uStepper S32 is TTL. An RS485 transciever is required to handle the physical layer in an Modbus RTU setup.
-One option is to use the uStepper S32 WiFi shield, which embeds an RS485 interface and can be programmed to use this interface with the uStepper S32.
 
-Details on this can be found here: [uStepper S32 WiFi Shield](https://github.com/uStepper/uStepperS32WiFiShield)
+On uStepper S32 the Modbus interface is predefined to Serial2 (pins D4/D5, PA2/PA3,
+3.3 V TTL). An RS-485 transceiver is required to run a real Modbus RTU bus; one
+option is the uStepper S32 WiFi shield, which embeds an RS-485 interface. The
+library can also be pointed at any other `Stream` (for example USB CDC `Serial`
+or Serial6) with the optional `port` argument:
+
+```cpp
+stepper.modbus.modbusEnable(&stepper, 1, 500000);            // Serial2 (default)
+stepper.modbus.modbusEnable(&stepper, 1, 115200, &Serial);   // custom Stream*
+```
+
+When a custom port is passed the sketch must call `port.begin(baud)` itself.
+`modbusEnable()` configures the inter-frame timeout for the selected baud rate.
 
 ## Communication Parameters
-- **Protocol**: Modbus RTU
-- **Baud Rate**: Configurable (default: 9600 bps)
+
+- **Protocol**: Modbus RTU (slave)
+- **Baud Rate**: configurable (set in `modbusEnable()`; examples use 500000)
 - **Data Bits**: 8
 - **Parity**: None
 - **Stop Bits**: 1
-- **Slave ID**: Configurable (default: 1)
+- **Slave ID**: configurable (set in `modbusEnable()`)
+- **Function codes**: 03 (Read Holding Registers), 06 (Write Single Register),
+  16 (Write Multiple Registers)
 
----
+## Data Encoding
 
-## Sensor/Info Registers
+- **32-bit floats** are stored in two consecutive 16-bit holding registers in
+  **little-endian word order**: the **low word is at the lower address**, the
+  **high word at address + 1**. (Example: Target Angle at registers 8 and 9:
+  register 8 = low 16 bits, register 9 = high 16 bits.)
+- Integer values are stored in a single 16-bit holding register.
+- Float values are validated (NaN/Inf and out-of-range values are ignored).
 
-| Name            | Address   | Scale | Unit      | Description                                      |
-|------------------|-----------|-------|-----------|--------------------------------------------------|
-| Encoder Angle    | 0 and 1   | 1.0   | Degrees   | 32-bit float. Range: 0.0° to 360.0°.            |
-| Driver RPM       | 2 and 3   | 1.0   | RPM       | 32-bit float.                                   |
-| Encoder RPM      | 4 and 5   | 1.0   | RPM       | 32-bit float.                                   |
-| Motor State      | 6         | 1     | None      | 0 = Stopped, 1 = Running.                       |
-| Stall Status     | 7         | 1     | None      | 0 = Not stalled, 1 = Stalled.                   |
+## Sensor / Status Registers (read)
 
----
+| Name | Address | Format | Unit | Description |
+|---|---|---|---|---|
+| Encoder Angle | 0 and 1 | float32 | Degrees | Cumulative angle moved (multi-turn, signed, not wrapped to 0..360). |
+| Driver RPM | 2 and 3 | float32 | RPM | Driver target/actual velocity (sign = direction). Updated at 50 Hz. |
+| Encoder RPM | 4 and 5 | float32 | RPM | Encoder velocity estimate (sign = direction). |
+| Motor State | 6 | uint16 | - | **0 = target position reached, 1 = moving / not reached** (value of `getMotorState(POSITION_REACHED)`). Updated at 50 Hz. |
+| Stall Status | 7 | uint16 | - | 1 = stalled (only meaningful when StallGuard is enabled by the sketch; otherwise 0). Updated at 50 Hz. |
 
-## Command Registers
+## Command / Configuration Registers
 
-| Name                | Address   | Scale | Unit      | Description                                      |
-|---------------------|-----------|-------|-----------|--------------------------------------------------|
-| Target Angle        | 8 and 9   | 1.0   | Degrees   | 32-bit float. Used in `moveToAngle` mode.       |
-| Target RPM          | 10 and 11 | 1.0   | RPM       | 32-bit float. Used in `setRPM` mode.            |
-| Steps to Move       | 12 and 13 | 1.0   | Steps     | 32-bit float. Used in `moveSteps` mode.         |
-| Relative Angle      | 14 and 15 | 1.0   | Degrees   | 32-bit float. Used in `moveAngle` mode.         |
-| Brake Mode          | 16        | 1     | None      | 0 = HARD (immediate stop), 1 = SOFT (gradual stop), 2 = FREEWHEEL (motor spins freely), 3 = BRAKE (active braking). |
-| Operation Mode      | 17        | 1     | None      | 0 = moveToAngle, 1 = setRPM, 2 = moveSteps, 3 = moveAngle. |
-| Max Acceleration    | 18 and 19 | 1.0   | RPM/s     | 32-bit float. Rrecommended range: 0 RPM/s to 330 RPM/s.    |
-| Max Velocity        | 20 and 21 | 1.0   | RPM       | 32-bit float. Recommended range: 0 RPM to 1000 RPM.      |
-| Loop Mode           | 22        | 1     | None      | 0 = Disabled, 1 = Enabled.                      |
-| Closed Loop Mode    | 22        | 1     | None      | 0 = Disabled (open-loop control), 1 = Enabled (closed-loop control). |
-| Running Current     | 24 and 25 | 1.0   | Percent   | 32-bit float. Range: 0% to 100% of 2.0 A.       |
+**Configuration registers are applied only when their value changes** (write a new
+value once). A plain `ModbusSlave` sketch therefore runs with its setup()
+defaults until a master writes something.
 
----
+| Name | Address | Format | Unit | Description |
+|---|---|---|---|---|
+| Target Angle | 8 and 9 | float32 | Degrees | Absolute target for **Operation Mode 0** (`moveToAngle`). |
+| Target RPM | 10 and 11 | float32 | RPM | Target speed for **Operation Mode 1** (`setRPM`). |
+| Steps to Move | 12 and 13 | float32 | Microsteps | Relative move for **Operation Mode 2** (`moveSteps`). Register pair is cleared when the move completes or times out (10 s). |
+| Relative Angle | 14 and 15 | float32 | Degrees | Relative move for **Operation Mode 3** (`moveAngle`). Register pair is cleared when the move completes or times out (10 s). |
+| Brake Mode | 16 | uint16 | - | 0 = freewheel brake (no standstill current), 1 = cool brake (low-side short), 2 = hard brake. Values > 2 are ignored. Ignored in TORQUE mode. |
+| Operation Mode | 17 | uint16 | - | 0 = moveToAngle, 1 = setRPM, 2 = moveSteps, 3 = moveAngle. Default `0xFFFF` = no motion command. Values > 3 are ignored (no motion). Writing the mode does not by itself trigger a command-mode move; write the command registers after selecting the mode. |
+| Max Acceleration | 18 and 19 | float32 | RPM/s | Converts internally to `fullsteps/s^2` using the configured full steps/rev. |
+| Max Velocity | 20 and 21 | float32 | RPM | Converts internally to `fullsteps/s` using the configured full steps/rev. Applies to position moves; Mode 1 (`setRPM`) commands its exact velocity by design. |
+| Loop Mode | 22 | uint16 | - | 0 = open loop (`NORMAL`), 1 = closed loop (`CLOSEDLOOP`, encoder feedback). Applied on change; only writable when the sketch was set up in `NORMAL` or `CLOSEDLOOP` mode. In DROPIN/TORQUE the register is a read-only mirror (TORQUE mirrors 1). |
+| Reserved | 23 | uint16 | - | Reserved, write 0. |
+| Running Current | 24 | uint16 | Percent | 0..100 % of the driver current scale (applied on change). Ignored in TORQUE mode (the torque controller owns the current scaling). |
+| Reserved | 25..28 | uint16 | - | Reserved. |
 
-## Notes
-1. **Data Encoding**: 
-   - 32-bit floating-point values are stored in two consecutive 16-bit holding registers. The high part is stored in the first register, and the low part is stored in the second register.
-   - Integer values are stored in a single 16-bit holding register.
+## Operation Modes
 
-2. **Running Current**:
-   - The running current is stored in registers 24 and 25 as a 32-bit float.
-   - **Range**: 0% to 100% of the maximum current (2.0 A).
-   - **Unit**: Percent (%). For example, 50% corresponds to 1.0 A.
+- **Mode 0 (`moveToAngle`)**: continuous. When the mode is entered the application
+  stops a running motion and preloads the target registers with the current angle
+  (so the motor does not jump). Afterwards every write to registers 8/9 is
+  followed continuously.
+- **Mode 1 (`setRPM`)**: continuous velocity command (validated and clamped in the
+  library). Rejected in TORQUE mode.
+- **Mode 2 (`moveSteps`)**: command mode. A new command is one write of registers
+  12/13 after the mode was selected; it executes once. Completion/timeout clears
+  the register pair and re-arms the command detection.
+- **Mode 3 (`moveAngle`)**: command mode, same handshake as Mode 2 (registers 14/15).
+  Repeating the same value is accepted after completion.
 
-3. **Operation Modes**:
-   - `moveToAngle` (Mode 0): Moves the motor to a specific angle. The target angle is stored in registers 8 and 9.
-   - `setRPM` (Mode 1): Sets the motor's RPM. The target RPM is stored in registers 10 and 11.
-   - `moveSteps` (Mode 2): Moves the motor a specific number of steps. The step count is stored in registers 12 and 13.
-   - `moveAngle` (Mode 3): Moves the motor by a relative angle. The relative angle is stored in registers 14 and 15.
+## Mode-specific Notes
 
-4. **Closed Loop Mode**:
-   - Closed loop mode is stored in register 22.
-   - **Modes**:
-     - 0 = Disabled: The motor operates in open-loop control.
-     - 1 = Enabled: The motor operates in closed-loop control, using feedback from the encoder to adjust its position or speed.
+- **DROPIN mode**: motion commands (modes 0..3) and Loop Mode writes are ignored;
+  DROPIN is controlled by the external STEP/DIR pins.
+- **TORQUE mode**: modes 0, 2 and 3 are routed to the torque controller position
+  reference (`setPositionDeg`, `moveSteps`, `moveAngle`). Mode 1 (`setRPM`) is
+  rejected. Brake/current/loop-mode writes are ignored because IHOLD/IRUN and
+  the direct-current vector are owned by the torque controller.
+- **CLOSEDLOOP mode** requires `checkOrientation()` to have aligned the motor
+  direction with the encoder (as in the closed-loop examples).
+- `modbusEnable()` clears all registers to 0 except Operation Mode (17) which
+  defaults to `0xFFFF` (no motion).
 
-5. **Max Velocity and Acceleration**:
-   - Maximum velocity is stored in registers 20 and 21 as a 32-bit float.
-   - Maximum acceleration is stored in registers 18 and 19 as a 32-bit float.
-   - **Units**: Velocity is in RPM, and acceleration is in RPM/s.
+## Example
 
-6. **Encoder Angle**:
-   - The encoder angle is stored in registers 0 and 1 as a 32-bit float.
-   - **Range**: 0.0° to 360.0° (wraps around after 360°).
-   - **Unit**: Degrees (°).
-
-7. **Brake Modes**:
-   - Brake mode is stored in register 16.
-   - **Modes**:
-     - 0 = HARD (immediate stop).
-     - 1 = SOFT (gradual stop).
-     - 2 = FREEWHEEL (motor spins freely).
-     - 3 = BRAKE (active braking).
-
-8. **Initialization**:
-   - Use the `modbusEnable` function to initialize Modbus communication with the desired baud rate and slave ID.
-
-9. **Register Updates**:
-   - Registers 0–7 are updated dynamically based on the motor's state, encoder readings, and stall status.
+See `examples/03_Applications/ModbusSlave/ModbusSlave.ino` (slave) and
+`examples/03_Applications/ModbusMasterBounce/ModbusMasterBounce.ino` (master,
+requires the `ModbusMaster` library from the uStepper STM32 board package).

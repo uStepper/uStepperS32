@@ -105,13 +105,37 @@ The documentation for this library can be found at the following URL: https://us
 ### Modbus Interface Documentation
 [Modbus Documentation](./docs/ModbusUtilitiesDocumentation.md)
 
-## Known bugs
-Dropin feature is currently in beta version, and therefore has a few quirks:
-- Can be hard to tune the PID parameters
-- Currently the 4pin motor connector has to be mounted in the correct direction (checkorientation() doesn't work in dropin right now). If the motor runs wild in some direction, turn off the power, turn the connector 180 degrees and power back on.
-- the CLI interface in serial monitor works to change the different settings while running, however it is currently not possible to store the settings persistently during power cycles. so right now, the PID values found during tuning using the CLI needs to be added to the dropin sketch and reuploaded to be persistent between power cycles.
+## Known bugs / limitations
+
+- Drop-in settings (gains, currents, invert) are RAM only; they are not stored across
+  power cycles. Set them in the sketch or via the serial CLI for the current session.
+- Drop-in PID tuning depends on the mechanical setup; all gains are specified in
+  physical units (P in RPM per microstep error, I in 1/s, D in s) and are applied
+  at the corrected 1541.85 Hz loop rate. Use the CLI or the sketch to tune them.
+- The motor connector orientation is detected by `checkOrientation()` in NORMAL,
+  CLOSEDLOOP and DROPIN modes (the library calls it automatically in DROPIN setup).
+  In TORQUE mode the electrical sign is derived from the boot calibration instead.
+- TORQUE mode: the hardware full-scale current with the shipped AIN divider is about
+  1.48 A RMS. A 1.7 A rated motor saturates at ~87 % of rated torque; see
+  `docs/TORQUE_CONTROL.md` for how to change the hardware for full rated torque.
+- Encoder calibration uses the reserved flash sector 5; the board linker script
+  limits application code to sectors 0-4 so calibration can always be saved.
 
 ## Change Log
+Version 1.5.0 (review branch):
+	- Fixed TIM4 base rate (was 219.8 Hz instead of the configured 1541.85 Hz)
+	- Fixed torque current scaling using board sense resistor / AIN reference values
+	  (1.48 A full scale instead of the assumed 2.5 A) and added saturation telemetry
+	- Rewrote TLE5012B access with Safety Word/CRC/STAT validation, correct MOD_2
+	  handling and fixed encoder stall detection units
+	- Modbus: register settings applied only on change, validated floats, corrected
+	  documentation, configurable Stream port, baud-correct inter-frame timeout
+	- Fixed checkOrientation() in DROPIN, semaphore race, velocity reset spike,
+	  flash-erase guard in TORQUE mode, fault re-arm and stop() semantics in TORQUE mode
+	- Added optional over-temperature derating, loop overrun counter, hold-band
+	  speed gates, effective yield band telemetry; removed dead API
+	- Reserved flash sector 5 in the board linker script
+
 Version 1.4.1:
 	- Removed internal two-motor rig calibration instructions from the user-facing torque-control documentation
 	- Clarified single-motor CoggingCompensation usage and build/upload instructions
