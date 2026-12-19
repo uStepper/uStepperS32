@@ -11,12 +11,22 @@ Dropin::Dropin() :	stepPin(LL_GPIO_PIN_6, 6, GPIOA),
 
 void Dropin::init(uint16_t stepSize) 
 {
+	if (stepSize == 0)
+	{
+		stepSize = 16;
+	}
+	if (ptr != nullptr && ptr->microSteps > 0 && stepSize > ptr->microSteps)
+	{
+		stepSize = ptr->microSteps;
+	}
 	this->settings.externalStepSize = stepSize;
+	this->settings.invert = false;
+	this->stepCnt = 0;
+	this->correctionEngaged = false;
 	
 	this->dirPin.configureInput();
 	this->stepPin.configureInterrupt(LL_GPIO_PULL_NO, LL_EXTI_TRIGGER_RISING, NVIC_EncodePriority(NVIC_GetPriorityGrouping(), 0, 1));
 	this->enaPin.configureInterrupt(LL_GPIO_PULL_NO, LL_EXTI_TRIGGER_RISING_FALLING, NVIC_EncodePriority(NVIC_GetPriorityGrouping(), 0, 0));
-	Serial.begin(115200);
 }
 void Dropin::printHelp()
 {
@@ -69,12 +79,15 @@ void Dropin::setProportional(float P)
 
 void Dropin::setIntegral(float I)
 {
-	this->settings.I = I * MAINTIMERINTERRUPTPERIOD;
+	// User-facing gain in 1/s (dimensionless error * 1/s integrated -> error).
+	// The time base scaling is applied in dropInHandler().
+	this->settings.I = I;
 }
 
 void Dropin::setDifferential(float D)
 {
-	this->settings.D = D * MAINTIMERINTERRUPTFREQUENCY;
+	// User-facing gain in s. The time base scaling is applied in dropInHandler().
+	this->settings.D = D;
 }
 
 void Dropin::invertDir(bool invert)
@@ -84,30 +97,15 @@ void Dropin::invertDir(bool invert)
 
 bool Dropin::loadDropinSettings(void)
 {
-	dropinCliSettings_t tempSettings;
-	//TODO: FIX THIS !
-	//EEPROM.get(0, tempSettings);
-
-	if (this->settingsCalcChecksum(&tempSettings) != tempSettings.checksum)
-	{
-		return 0;
-	}
-
-	this->settings = tempSettings;
-	this->setProportional(this->settings.P);
-	this->setIntegral(this->settings.I);
-	this->setDifferential(this->settings.D);
-	this->invertDir((bool)this->settings.invert);
-	ptr->setCurrent(this->settings.runCurrent);
-	ptr->setHoldCurrent(this->settings.holdCurrent);
-	return 1;
+	// Persistent storage is not implemented on uStepper S32: drop-in settings
+	// are held in RAM for the current session only. Use the CLI or set the
+	// gains from the sketch to change them after a reset.
+	return false;
 }
 
 void Dropin::saveDropinSettings(void)
 {
-	this->settings.checksum = this->settingsCalcChecksum(&this->settings);
-	//TODO: FIX THIS !
-	//EEPROM.put(0, this->settings);
+	// Persistent storage is not implemented on uStepper S32: settings are RAM only.
 }
 
 uint8_t Dropin::settingsCalcChecksum(dropinCliSettings_t *settings)
@@ -124,9 +122,11 @@ uint8_t Dropin::settingsCalcChecksum(dropinCliSettings_t *settings)
 	return checksum;
 }
 
+extern volatile int32_t errorDebug;
+
 int32_t Dropin::getError()
 {
-	return 0;
+	return errorDebug;
 }
 void Dropin::parseCommand(String *cmd)
 {

@@ -121,7 +121,9 @@ class UstepperS32
 	 * @brief      Set the velocity in rpm
 	 *
 	 *             This function lets the user set the velocity of the motor in rpm.
-	 *             A negative value switches direction of the motor.
+	 *             A negative value switches direction of the motor. Non-finite values are
+	 *             treated as 0 and the magnitude is clamped to the signed
+	 *             24-bit VACTUAL range.
 	 *
 	 * @param[in]  rpm  - The velocity in rotations per minute
 	 */
@@ -273,6 +275,8 @@ class UstepperS32
 	 *
 	 *             	This function enables the builtin stallguard offered from TMC5130 stepper driver.
 	 * 				The threshold should be tuned as to trigger stallguard before a step is lost.
+	 *				Not available in TORQUE mode (ignored there: StallGuard would leave
+	 *				direct-current mode); use encoder stall detection instead.
 	 *
 	 * @param	   threshold 	- stall sensitivity. A value between -64 and +63
 	 * @param      stopOnStall  - should the driver automatic stop the motor on a stall
@@ -291,7 +295,9 @@ class UstepperS32
 
 	/**
 	 * @brief      	This method returns a bool variable indicating wether the motor is stalled or not.
-	 * 				Uses the default stallguard threshold, unless this has been changed by .enableStallguard()
+	 * 				Uses the default stallguard threshold, unless this has been changed by .enableStallguard().
+	 *				Passive getter: returns false when StallGuard was not enabled
+	 *				(does not reconfigure the driver).
 	 *
 	 * @return     	0 = not stalled, 1 = stalled
 	 */
@@ -383,6 +389,9 @@ class UstepperS32
 	 *
 	 * @param      mode  -	can be set to "HARD" for no deceleration phase
 	 *						or "SOFT" for deceleration phase.
+	 	 *				In TORQUE mode stop() clears the torque command to 0 % and leaves
+	 *				position mode (coils stay enabled with zero current vector). Use
+	 *				freewheelTorque() to disable the driver outputs.
 	 */
 	void stop(bool mode = HARD);
 
@@ -394,6 +403,8 @@ class UstepperS32
 
 	/**
 	 * @brief      	This method is used to check the orientation of the motor connector.
+	 *				Saves and restores the active mode/PID state; ignored in TORQUE
+	 *				mode. Each test move is time-limited (5 s).
 	 *
 	 * @param[in]  	distance - the amount of degrees the motor shaft should rotate during orientation determination.
 	 *
@@ -414,7 +425,11 @@ class UstepperS32
 	 *  yield band and a constant torque of this value outside it. */
 	void setComplianceTorque(float percent);
 
-	/** Set the yield band in mechanical degrees (spring transition width). */
+	/** Set the yield band in mechanical degrees (spring transition width).
+	 *  In automatic response mode the effective band is widened to
+	 *  max(configured, T_limit/8 %/deg) for loop stability; in manual gain mode
+	 *  it is max(T_limit/Kp, 0.02 deg). Use the torque controller's
+	 *  getEffectiveYieldBandDeg() to read the effective value. */
 	void setTorqueYieldBand(float degrees);
 
 	/** Load/clear the full-revolution detent compensation table. */
@@ -428,9 +443,6 @@ class UstepperS32
 	/** Re-enable the driver outputs with zero current after freewheelTorque(). */
 	void enableTorqueOutputs(void);
 
-	/** Set the minimum current floor used in position/cogging mode (percent of rated current). */
-	void setMinCurrent(float percent);
-
 	/** Set an absolute position reference in degrees (compliant position mode). */
 	void setPosition(float degrees);
 
@@ -440,21 +452,17 @@ class UstepperS32
 	/** Enable or disable cogging feed-forward compensation. */
 	void setCoggingComp(bool enable);
 
-	/** Optional stiction-break assist: extra torque for a short time when the
-	 *  position loop is saturated and the shaft is stationary (0 = off). */
-	void setStictionKick(float percent, uint16_t milliseconds = 100);
-
-	/** Continuous Coulomb-friction compensation while the shaft is stationary
-	 *  (percent of rated torque; 0 = off). Helps the spring return to zero. */
-	void setFrictionComp(float percent, uint16_t milliseconds = 2);
-
 	/** Continuous Coulomb friction feed-forward inside the yield band. */
 	void setStictionComp(float percent, float deadbandDeg = 0.1f, float rampDeg = 0.2f);
 
 	/** Quiet hold band: zero drive inside enterDeg until |error| exceeds exitDeg. */
 	void setHoldBand(float enterDeg, float exitDeg = -1.0f);
 
-	/** Run the cogging calibration routine (motor must be unloaded). */
+	/** Speed gates of the quiet hold band in deg/s (enter: latch only below,
+	 *  exit: unlatch above). Defaults: 5 deg/s enter, 10 deg/s exit. */
+	void setHoldBandSpeed(float enterDegPerSec, float exitDegPerSec);
+
+	/** Run the cogging calibration routine (motor must be unloaded and in position mode). */
 	bool calibrateCogging(void);
 
 	/** Zero the reported position at the current shaft angle. */
@@ -473,10 +481,22 @@ class UstepperS32
 	void setFullSteps(uint16_t fullSteps);
 
 	float getTorque(void);
-	float getLoadAngleDeg(void);
 	float getCurrentA(void);
 	float getPositionDeg(void);
 	uint32_t getLoopTimeUs(void);
+	uint32_t getMaxLoopTimeUs(void);
+	uint32_t getLoopOverrunCount(void);
+	/** Effective yield band after the stability cap has been applied (deg). */
+	float getEffectiveYieldBandDeg(void);
+	/** Driver full-scale current at the configured IRUN/IHOLD (A RMS). */
+	float getFullScaleCurrentA(void);
+	/** True when the requested torque exceeds the driver's current capability. */
+	bool isCurrentSaturated(void);
+	/** True while the driver reports an overtemperature pre-warning (torque derated). */
+	bool isOvertempWarning(void);
+	/** Reason code of the last electrical calibration attempt (0 = OK,
+	 *  1 encoder read, 2 sign test, 3 min move, 4 asymmetry). */
+	uint8_t getElectricalCalibrationFault(void);
 	int16_t getMSCURACT_A(void);
 	int16_t getMSCURACT_B(void);
 	uint16_t getMSCNT(void);
@@ -488,7 +508,8 @@ class UstepperS32
 	/**
 	 * @brief Run encoder calibration routine. Motor runs at constant speed
 	 *        for multiple revolutions while sampling encoder vs driver position.
-	 *        Blocking call, takes ~60-90 seconds depending on speed.
+	 *        Blocking call, takes ~70-90 seconds depending on speed.
+	 *        Not available in TORQUE mode (returns false).
 	 * @param current Motor current in percent for calibration (default 30%).
 	 * @return true if calibration succeeded and was saved to flash.
 	 */
@@ -500,7 +521,10 @@ class UstepperS32
 	bool isEncoderCalibrated(void);
 
 	/**
-	 * @brief Erase encoder calibration from flash.
+	 * @brief Erase encoder calibration from flash (blocking, erases sector 5,
+	 *        which stalls the CPU for 1.3-2.6 s).
+	 *        In TORQUE mode the outputs are freewheeled first and the timer is
+	 *        paused during the erase; call enableTorqueOutputs() afterwards.
 	 */
 	bool eraseEncoderCalibration(void);
 
@@ -562,6 +586,9 @@ class UstepperS32
 
 	/** This variable holds the default stall threshold, but can be updated by the user. */
 	int8_t stallThreshold = 4;
+
+	/** RPM used when configuring StallGuard (for TCOOLTHRS). */
+	float stallRpm = 10.0f;
 
 	/** This variable hold the default state for Stallguard (stopOnStall) */
 	bool stallStop = false;

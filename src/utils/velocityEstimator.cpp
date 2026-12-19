@@ -20,9 +20,11 @@ void VelocityEstimator::runIteration(int32_t steps)
 	this->velEst = (this->posError * this->pulseFilterKP) + this->velIntegrator;
 }
 
-void VelocityEstimator::reset()
+void VelocityEstimator::reset(float position)
 {
-	this->posEst = 0.0;
+	// Start from the current position so that a non-zero home offset does
+	// not produce a large spurious position error (and velocity spike).
+	this->posEst = position;
 	this->posError = 0.0;
 	this->velIntegrator = 0.0;
 	this->velEst = 0.0;

@@ -37,6 +37,8 @@ void TorqueController::init(UstepperS32 *p)
 	frictionRampDeg = 0.2f;
 	holdEnterDeg = 0.15f;
 	holdExitDeg = 0.30f;
+	holdEnterVelDegS = 5.0f;
+	holdExitVelDegS = 10.0f;
 	holdLatched = false;
 	useManualKp = false;
 	positionMode = false;
@@ -54,13 +56,21 @@ void TorqueController::init(UstepperS32 *p)
 	slowCounter = 0;
 	loopTimeUs = 0;
 	maxLoopTimeUs = 0;
+	overrunCount = 0;
+	lastEntryCycle = 0;
+	calibrationFault = 0;
+	effectiveYieldBandDeg = yieldBandDeg;
+	otpwActive = false;
+	currentSaturated = false;
 	integralPct = 0.0f;
 	refVelDegS = 0.0f;
 	immediateRef = false;
 	posVelDegS = 0.0f;
+	currentA = 0.0f;
 	outputsEnabled = false;
 	running = false;
 	compSaturated = false;
+	updateCurrentScale();
 	// Keep any loaded detent table across re-init; clear validity only if never loaded.
 
 	if (parent)
@@ -70,6 +80,22 @@ void TorqueController::init(UstepperS32 *p)
 		parent->driver.enableDriver(false);
 	}
 	initialized = true;
+}
+
+void TorqueController::updateCurrentScale(void)
+{
+	// TMC5130 formula: I_RMS = (CS+1)/32 * V_FS'/(R_SENSE+20mOhm) * 1/sqrt(2).
+	// In direct mode the scale is set by IHOLD (written together with IRUN).
+	float ir = (ratedCurrentA / TORQUE_DRIVER_MAX_CURRENT_A) * 32.0f - 1.0f;
+	if (ir < 0.0f)
+		ir = 0.0f;
+	if (ir > 31.0f)
+		ir = 31.0f;
+	irunMaxForRated = (uint8_t)(ir + 0.5f);
+	fullScaleCurrentA = TORQUE_DRIVER_MAX_CURRENT_A * ((float)(irunMaxForRated + 1) / 32.0f);
+	// Amplitude (0..255) per percent of rated torque; >1 when rated current
+	// exceeds what the driver can deliver (output saturates at 255).
+	ampPerPercent = (ratedCurrentA * 0.01f / fullScaleCurrentA) * 255.0f;
 }
 
 void TorqueController::resetTrackingFromEncoder(void)
@@ -106,10 +132,14 @@ void TorqueController::start(void)
 	integralPct = 0.0f;
 	holdLatched = false;
 	compSaturated = false;
+	currentSaturated = false;
+	otpwActive = false;
 	fault = 0;
 	encoderFailures = 0;
 	runawayTicks = 0;
 	drvCheckDiv = 0;
+	overrunCount = 0;
+	lastEntryCycle = 0;
 	lastCurA = 0;
 	lastCurB = 0;
 	parent->driver.setDirectCurrents(0, 0);
@@ -143,6 +173,7 @@ void TorqueController::stop(void)
 	torqueSetPct = 0.0f;
 	positionMode = false;
 	immediateRef = false;
+	lastEntryCycle = 0;
 	applyZeroCurrentsAndDisable();
 }
 
@@ -171,6 +202,8 @@ void TorqueController::enableOutputs(void)
 	lastCurB = 0;
 	currentDirty = true;
 	outputsEnabled = true;
+	lastEntryCycle = 0;
+	otpwActive = false;
 	fault &= ~(1 | 2 | 8);
 	encoderFailures = 0;
 	runawayTicks = 0;
@@ -181,6 +214,15 @@ void TorqueController::tripOutputs(uint8_t bit)
 {
 	fault |= bit;
 	running = false;
+	lastEntryCycle = 0;
+	// Re-arm safely: never resume an old torque/target command after a
+	// protection trip. The application has to command a new torque/position
+	// after enableOutputs().
+	torqueSetPct = 0.0f;
+	positionMode = false;
+	immediateRef = false;
+	integralPct = 0.0f;
+	holdLatched = false;
 	applyZeroCurrentsAndDisable();
 }
 
@@ -201,7 +243,7 @@ void TorqueController::setDirectVectorCurrents(float torquePct, uint16_t rawAbs)
 				   elecOffsetRad;
 	float s = sinf(thetaE);
 	float c = cosf(thetaE);
-	float amp = torquePct * 2.55f; // 100 % -> 255 (full scale current limit)
+	float amp = torquePct * ampPerPercent; // 1 % rated torque -> ampPerPercent (clamped to +/-255)
 	int32_t a = (int32_t)lroundf(-amp * s);
 	int32_t b = (int32_t)lroundf(amp * c);
 	if (a > 255)
@@ -231,7 +273,20 @@ void TorqueController::fastLoop(void)
 		return;
 
 #if defined(ARDUINO_ARCH_STM32)
-	uint32_t t0 = DWT->CYCCNT;
+	uint32_t entryCycle = DWT->CYCCNT;
+	uint32_t periodCycles = SystemCoreClock / (uint32_t)TORQUE_FAST_HZ;
+	if (lastEntryCycle != 0)
+	{
+		uint32_t elapsed = entryCycle - lastEntryCycle;
+		// A tick arriving later than 1.5 periods means at least one 5 kHz
+		// update was missed (long ISR, blocked interrupts, flash operation).
+		if (elapsed > periodCycles + (periodCycles >> 1))
+		{
+			overrunCount++;
+		}
+	}
+	lastEntryCycle = entryCycle;
+	uint32_t t0 = entryCycle;
 #endif
 
 	if (!parent->encoder.sample())
@@ -336,9 +391,10 @@ void TorqueController::slowLoop(void)
 			tripOutputs(2);
 			return;
 		}
-		if (ds & (1UL << 26))
+		otpwActive = (ds & (1UL << 26)) != 0;
+		if (otpwActive)
 		{
-			fault |= 4; // overtemperature pre-warning
+			fault |= 4; // overtemperature pre-warning (torque is derated below)
 		}
 	}
 
@@ -416,6 +472,7 @@ void TorqueController::slowLoop(void)
 				y = 0.02f;
 		}
 		float kp = useManualKp ? kpPos : (tlim / y);
+		effectiveYieldBandDeg = y;
 
 		if (fabsf(err) > y)
 		{
@@ -435,12 +492,13 @@ void TorqueController::slowLoop(void)
 			// little velocity, remove drive and integrator entirely until the
 			// error leaves the exit band. This prevents standstill dither and
 			// wind-up vibration around the reference.
-			if (!holdLatched && ae <= holdEnterDeg)
+			float absVel = fabsf(posVelDegS);
+			if (!holdLatched && ae <= holdEnterDeg && absVel < holdEnterVelDegS)
 			{
 				holdLatched = true;
 				integralPct = 0.0f;
 			}
-			else if (holdLatched && ae > holdExitDeg)
+			else if (holdLatched && (ae > holdExitDeg || absVel > holdExitVelDegS))
 			{
 				holdLatched = false;
 			}
@@ -515,22 +573,27 @@ void TorqueController::slowLoop(void)
 
 	float act = netTorque + comp;
 	compSaturated = false;
-	if (act > 100.0f)
+	// Over-temperature pre-warning derates the maximum coil command to 70 %.
+	float actMax = otpwActive ? TORQUE_OTPW_DERATE_PCT : 100.0f;
+	if (act > actMax)
 	{
-		act = 100.0f;
+		act = actMax;
 		compSaturated = true;
 	}
-	else if (act < -100.0f)
+	else if (act < -actMax)
 	{
-		act = -100.0f;
+		act = -actMax;
 		compSaturated = true;
 	}
 
 	torqueCmdPct = netTorque;
 	compTorquePct = comp;
 	actTorquePct = act;
-	currentA = fabsf(act) * 0.01f * ratedCurrentA;
-	loadAngleDeg = (act >= 0.0f) ? 90.0f : -90.0f;
+	// Actual coil current: requested % of rated current, limited by the
+	// driver's full-scale current set by IRUN/IHOLD.
+	float requestedA = fabsf(act) * 0.01f * ratedCurrentA;
+	currentSaturated = (requestedA > (fullScaleCurrentA + 0.0005f));
+	currentA = (requestedA > fullScaleCurrentA) ? fullScaleCurrentA : requestedA;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -546,8 +609,11 @@ bool TorqueController::calibrateElectricalOffset(void)
 	parent->driver.enableDriver(true);
 	delay(5);
 
-	const float ampPct = 40.0f;
-	float amp = ampPct * 2.55f;
+	const float ampPct = 40.0f; // 40 % of rated current (mapped through the real driver scale)
+	int32_t amp = (int32_t)lroundf(ampPct * ampPerPercent);
+	if (amp > 255) amp = 255;
+	if (amp < -255) amp = -255;
+	calibrationFault = 0;
 
 	// Read an averaged absolute angle; wrap-safe around the first sample.
 	auto readAngleAvg = [this]() -> int32_t
@@ -579,15 +645,15 @@ bool TorqueController::calibrateElectricalOffset(void)
 	// Hold three fixed stator current vectors: 0, +90 and -90 electrical.
 	// The +/-90 equilibria must lie on opposite sides of the 0 equilibrium
 	// with comparable magnitude; otherwise refuse torque mode.
-	parent->driver.setDirectCurrents((int16_t)lroundf(amp), 0);
+	parent->driver.setDirectCurrents((int16_t)amp, 0);
 	delay(350);
 	int32_t r0 = readAngleAvg();
 
-	parent->driver.setDirectCurrents(0, (int16_t)lroundf(amp));
+	parent->driver.setDirectCurrents(0, (int16_t)amp);
 	delay(350);
 	int32_t rp = readAngleAvg();
 
-	parent->driver.setDirectCurrents(0, (int16_t)lroundf(-amp));
+	parent->driver.setDirectCurrents(0, (int16_t)(-amp));
 	delay(350);
 	int32_t rn = readAngleAvg();
 
@@ -596,7 +662,10 @@ bool TorqueController::calibrateElectricalOffset(void)
 	parent->driver.enableDriver(false);
 
 	if (r0 < 0 || rp < 0 || rn < 0)
+	{
+		calibrationFault = 1; // encoder read failed
 		return false;
+	}
 
 	int32_t dp = wrapDelta15(rp - r0);
 	int32_t dn = wrapDelta15(rn - r0);
@@ -608,13 +677,22 @@ bool TorqueController::calibrateElectricalOffset(void)
 	// Opposite signs, both moving at least 20 % of a full step, and balanced
 	// magnitudes (0.35..2.8 ratio) reject a stuck or ambiguous rotor.
 	if ((dp > 0) == (dn > 0))
+	{
+		calibrationFault = 2; // rotor did not settle on opposite sides
 		return false;
+	}
 	if (abs(dp) < minMove || abs(dn) < minMove)
+	{
+		calibrationFault = 3; // rotor did not move enough
 		return false;
+	}
 	int32_t magMax = (abs(dp) > abs(dn)) ? abs(dp) : abs(dn);
 	int32_t magMin = (abs(dp) < abs(dn)) ? abs(dp) : abs(dn);
 	if ((float)magMin < 0.35f * (float)magMax)
+	{
+		calibrationFault = 4; // asymmetric +/-90 deg response
 		return false;
+	}
 
 	// Estimate the true zero from the 0-vector reading and the midpoint of
 	// the two +/-90 readings to reduce friction/detent bias.
@@ -817,15 +895,6 @@ void TorqueController::setComplianceTorque(float percent)
 	}
 }
 
-void TorqueController::setMinCurrent(float percent)
-{
-	if (percent < 0.0f)
-		percent = 0.0f;
-	if (percent > 100.0f)
-		percent = 100.0f;
-	minCurrentPct = percent;
-}
-
 void TorqueController::setPositionDeg(float degrees)
 {
 	if (!positionMode)
@@ -888,20 +957,6 @@ void TorqueController::setCoggingScale(float scale)
 	detentScale = scale;
 }
 
-void TorqueController::setStictionKick(float percent, uint16_t milliseconds)
-{
-	(void)percent;
-	(void)milliseconds;
-	// Removed from the strict torque policy; kept for API compatibility.
-}
-
-void TorqueController::setFrictionComp(float percent, uint16_t milliseconds)
-{
-	(void)percent;
-	(void)milliseconds;
-	// Removed from the strict torque policy; kept for API compatibility.
-}
-
 void TorqueController::setStictionComp(float percent, float deadbandDeg, float rampDeg)
 {
 	if (percent < 0.0f)
@@ -931,6 +986,16 @@ void TorqueController::setHoldBand(float enterDeg, float exitDeg)
 		exitDeg = enterDeg;
 	holdEnterDeg = enterDeg;
 	holdExitDeg = exitDeg;
+}
+
+void TorqueController::setHoldBandSpeed(float enterDegPerSec, float exitDegPerSec)
+{
+	if (enterDegPerSec < 0.0f)
+		enterDegPerSec = 0.0f;
+	if (exitDegPerSec < enterDegPerSec)
+		exitDegPerSec = enterDegPerSec;
+	holdEnterVelDegS = enterDegPerSec;
+	holdExitVelDegS = exitDegPerSec;
 }
 
 void TorqueController::zeroPosition(void)
@@ -964,17 +1029,11 @@ void TorqueController::setRated(float t, float i)
 	if (i > 0.0f)
 		ratedCurrentA = i;
 
-	float ir = (ratedCurrentA / TORQUE_DRIVER_MAX_CURRENT_A) * 31.0f;
-	if (ir < 1.0f)
-		ir = 1.0f;
-	else if (ir > 31.0f)
-		ir = 31.0f;
-	uint8_t newIrun = (uint8_t)(ir + 0.5f);
-	if (newIrun != irunMaxForRated)
+	uint8_t oldIrun = irunMaxForRated;
+	updateCurrentScale();
+	if (irunMaxForRated != oldIrun && initialized && parent != nullptr)
 	{
-		irunMaxForRated = newIrun;
-		if (initialized && parent != nullptr)
-			parent->driver.setDirectCurrentLimit(irunMaxForRated);
+		parent->driver.setDirectCurrentLimit(irunMaxForRated);
 	}
 }
 

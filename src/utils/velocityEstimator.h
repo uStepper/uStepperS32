@@ -10,7 +10,7 @@ class VelocityEstimator
 	void runIteration(int32_t steps);
 	void setPulseFilterParameters(float KP, float KI, float interruptPeriod);
 	float getVelocityEstimation();
-	void reset();
+	void reset(float position = 0.0f);
 
   private:
 	float interruptPeriod;

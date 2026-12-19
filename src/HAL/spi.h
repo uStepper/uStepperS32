@@ -48,8 +48,11 @@ typedef enum
 class Spi
 {
   public:
-	Spi(csActivePolarity_t csPolarity, GPIO mosi, GPIO miso, GPIO sck, GPIO cs, SPI_TypeDef *spiChannel);
+	Spi(csActivePolarity_t csPolarity,
+		GPIO mosi, GPIO miso, GPIO sck, GPIO cs, SPI_TypeDef *spiChannel);
 	void init();
+	/** Set SPI clock polarity/phase once (avoid reprogramming per transfer). */
+	void setClockMode(bool cpolHigh, bool cphaSecondEdge);
 	void transmitBytes(uint8_t *data, uint8_t *response, uint8_t bytes);
 	void transmitWords(uint16_t *data, uint16_t *response, uint8_t words);
 	uint8_t transmit8BitData(uint8_t data, uint32_t timeout = 20);

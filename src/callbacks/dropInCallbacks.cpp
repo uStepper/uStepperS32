@@ -63,7 +63,7 @@ void __attribute__((optimize("O0"))) dropInHandler()
 		}
 	}
 
-	integral += error*ptr->dropin.settings.I;
+	integral += error * ptr->dropin.settings.I * MAINTIMERINTERRUPTPERIOD;
 
 	if (integral > 200000.0)
 	{
@@ -93,8 +93,8 @@ void __attribute__((optimize("O0"))) dropInHandler()
 
 	u += integral;
 	
-	differential *= 0.9;
-	differential += 0.1*((error - errorOld)*ptr->dropin.settings.D);
+	differential *= 0.9f;
+	differential += 0.1f * ((error - errorOld) * ptr->dropin.settings.D * MAINTIMERINTERRUPTFREQUENCY);
 
 	errorOld = error;
 

@@ -14,9 +14,9 @@
  */
 typedef struct
 {
-	float P;			 /**< Proportional gain of the dropin PID controller	*/
-	float I;			 /**< Integral gain of the dropin PID controller	*/
-	float D;			 /**< Differential gain of the dropin PID controller	*/
+	float P;			 /**< Proportional gain of the dropin PID controller (RPM per microstep error)	*/
+	float I;			 /**< Integral gain of the dropin PID controller (1/s, applied at 1541.85 Hz)	*/
+	float D;			 /**< Differential gain of the dropin PID controller (s)	*/
 	bool invert;		 /**< Inversion of the "direction" input in dropin mode. 0 = NOT invert, 1 = invert	*/
 	uint8_t holdCurrent; /**< Current to use when the motor is NOT rotating. 0-100 %	*/
 	uint8_t runCurrent;  /**< Current to use when the motor is rotating. 0-100 %	*/
@@ -74,8 +74,9 @@ class Dropin
 
 	/**
 	 * @brief      	This method is used to change the PID integral parameter I.
+	 *				Settings are RAM-only on uStepper S32 (not persisted across power cycles).
 	 *
-	 * @param[in]  	I - PID integral part I
+	 * @param[in]  	I - PID integral part I in 1/s
 	 *
 	 */
 	void setIntegral(float I); 
@@ -83,7 +84,7 @@ class Dropin
 	/**
 	 * @brief      	This method is used to change the PID differential parameter D.
 	 *
-	 * @param[in]  	D - PID differential part D
+	 * @param[in]  	D - PID differential part D in s
 	 *
 	 */
 	void setDifferential(float D); 
