@@ -15,15 +15,17 @@
 
 #include <UstepperS32.h>
 
-#define FULL_STEPS_PER_REV 200
-#define DEFAULT_SPEED_RPM   500.0f  // default max velocity / speed command
-#define DEFAULT_ACCEL_REVS2 100.0f  // default max acceleration (rev/s^2)
+#define FULL_STEPS_PER_REV       200
+#define MICROSTEPS_PER_FULL_STEP 128 // allows the 100 rev/s^2 default within TMC AMAX
+#define DEFAULT_SPEED_RPM        500.0f // default max velocity / speed command
+#define DEFAULT_ACCEL_REVS2      100.0f // default max acceleration (rev/s^2)
 
 UstepperS32 stepper;
 
 void setup() {
     Serial.begin(115200); // USB CDC, needed for automatic HID upload
 
+    stepper.setMicrostepping(MICROSTEPS_PER_FULL_STEP);
     stepper.setup();
     stepper.checkOrientation(30.0);
     // API arguments are fullsteps/s and fullsteps/s^2; defaults 500 RPM / 100 rev/s^2.

@@ -21,3 +21,7 @@ docs/*
 !docs/ModbusUtilitiesDocumentation.md
 build_*/
 !docs/TORQUE_CONTROL.md
+
+# Internal developer documents (not published)
+docs/CODE_REVIEW.md
+docs/WORK_SUMMARY.md

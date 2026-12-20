@@ -271,31 +271,45 @@ class UstepperS32
 	 * @brief      Set the maximum acceleration of the stepper motor.
 	 *
 	 *             This function lets the user set the max acceleration used
-	 *             by the stepper driver.
+	 *             by the stepper driver. Values that exceed the TMC5130 AMAX
+	 *             register limit at the selected microstepping resolution are
+	 *             clamped; use getMaxAcceleration() to read the applied value.
 	 *
 	 * @param[in]      acceleration  - Maximum acceleration in fullsteps/s^2
+	 * @return     true if applied as requested, false if invalid or clamped
 	 */
-	void setMaxAcceleration(float acceleration, bool applyToDriver = true);
+	bool setMaxAcceleration(float acceleration, bool applyToDriver = true);
 
 	/**
 	 * @brief      Set the maximum deceleration of the stepper motor.
 	 *
-	 *             This function lets the user set the max deceleration used
-	 *             by the stepper driver.
+	 *             Values that exceed the TMC5130 DMAX register limit at the
+	 *             selected microstepping resolution are clamped; use
+	 *             getMaxDeceleration() to read the applied value.
 	 *
 	 * @param[in]      deceleration  - Maximum deceleration in fullsteps/s^2
+	 * @return     true if applied as requested, false if invalid or clamped
 	 */
-	void setMaxDeceleration(float deceleration, bool applyToDriver = true);
+	bool setMaxDeceleration(float deceleration, bool applyToDriver = true);
 
 	/**
 	 * @brief      Set the maximum velocity of the stepper motor.
 	 *
-	 *             This function lets the user set the max velocity used
-	 *             by the stepper driver.
+	 *             Values that exceed the TMC5130 VMAX register limit at the
+	 *             selected microstepping resolution are clamped; use
+	 *             getMaxVelocity() to read the applied value.
 	 *
 	 * @param[in]      velocity  - Maximum velocity in fullsteps/s
+	 * @return     true if applied as requested, false if invalid or clamped
 	 */
-	void setMaxVelocity(float velocity, bool applyToDriver = true);
+	bool setMaxVelocity(float velocity, bool applyToDriver = true);
+
+	/** @brief Get the applied maximum acceleration in fullsteps/s^2. */
+	float getMaxAcceleration(void) const;
+	/** @brief Get the applied maximum deceleration in fullsteps/s^2. */
+	float getMaxDeceleration(void) const;
+	/** @brief Get the applied maximum velocity in fullsteps/s. */
+	float getMaxVelocity(void) const;
 
 	/**
 	 * @brief      Enable TMC5130 StallGuard
@@ -523,6 +537,24 @@ class UstepperS32
 	/** Change the number of full steps per revolution (e.g. 200 or 400). */
 	void setFullSteps(uint16_t fullSteps);
 
+	/**
+	 * @brief Change the microstepping resolution (microsteps per full step).
+	 *
+	 * Valid values are 1, 2, 4, 8, 16, 32, 64, 128 and 256 (default 256).
+	 * The preferred place is before setup(). It can also be called after
+	 * setup() while the motor is stationary; in NORMAL/CLOSEDLOOP the
+	 * position counters are rescaled and the ramp registers are reapplied.
+	 * In DROPIN mode call it before setup() (the external step size must
+	 * divide the configured microstepping resolution).
+	 *
+	 * @return true if applied, false for an unsupported resolution or if
+	 *         the motor is not stationary / setup is not compatible.
+	 */
+	bool setMicrostepping(uint16_t microstepsPerFullStep);
+
+	/** Get the configured microsteps per full step (default 256). */
+	uint16_t getMicrostepping(void) const { return microSteps; }
+
 	float getTorque(void);
 	float getCurrentA(void);
 	float getPositionDeg(void);
@@ -610,8 +642,16 @@ class UstepperS32
 	float rpmToVelocity;
 	float angleToStep;
 
-	uint16_t microSteps;
-	uint16_t fullSteps;
+	uint16_t microSteps = 256;
+	uint16_t fullSteps = 200;
+	bool driverInitialized = false;
+
+	/** Recompute all conversion factors from fullSteps and microSteps. */
+	void updateConversionConstants(void);
+	/** Recompute clamped driver ramp values from the user-facing limits. */
+	void recalculateRampValues(void);
+	/** Write the current max acceleration / deceleration registers. */
+	void applyRampLimitsToDriver(void);
 
 	float stepsPerSecondToRPM;
 	float RPMToStepsPerSecond;

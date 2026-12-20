@@ -45,7 +45,9 @@ UstepperS32::UstepperS32() : driver(), encoder(), dropin()
 	ptr = this;
 
 	this->microSteps = 256;
+	this->fullSteps = 200;
 	this->mode = NORMAL;
+	this->updateConversionConstants();
 
 	this->setMaxAcceleration(2000.0, false);
 	this->setMaxDeceleration(2000.0, false);
@@ -57,7 +59,9 @@ UstepperS32::UstepperS32(float acceleration, float velocity) : driver(), encoder
 	ptr = this;
 
 	this->microSteps = 256;
+	this->fullSteps = 200;
 	this->mode = NORMAL;
+	this->updateConversionConstants();
 
 	this->setMaxDeceleration(acceleration, false);
 	this->setMaxAcceleration(acceleration, false);
@@ -76,23 +80,19 @@ void UstepperS32::setup(uint8_t mode,
 						uint8_t holdCurrent)
 {
 	this->encoder.init();
-	this->driver.init();
+	if (fullstepsPerRevolution == 0)
+		fullstepsPerRevolution = 200;
+	if (this->fullSteps == 0)
+		this->fullSteps = 200;
+	this->driver.init(this->microSteps);
+	this->driverInitialized = true;
 
 	this->pidDisabled = 1;
 
 	this->fullSteps = fullstepsPerRevolution;
-	this->positionThresholdDeg = 180.0f / (float)this->fullSteps;
-	this->angleToStep = (float)this->fullSteps * (float)this->microSteps / 360.0;
-	this->rpmToVelocity = (float)(279620.267 * fullSteps * microSteps) / (DRIVERCLOCKFREQ);
-	this->stepsPerSecondToRPM = 60.0 / (this->microSteps * this->fullSteps);
-	this->RPMToStepsPerSecond = (this->microSteps * this->fullSteps) / 60.0;
-
-	this->stepTime = 16777216.0 / DRIVERCLOCKFREQ; // 2^24/DRIVERCLOCKFREQ
-	this->rpmToVel = (this->fullSteps * this->microSteps) / (60.0 / this->stepTime);
-	this->velToRpm = 1.0 / this->rpmToVel;
-
-	this->driver.setDeceleration((uint32_t)(this->maxDeceleration));
-	this->driver.setAcceleration((uint32_t)(this->maxAcceleration));
+	this->updateConversionConstants();
+	this->recalculateRampValues();
+	this->applyRampLimitsToDriver();
 
 	if (mode != TORQUE)
 	{
@@ -291,8 +291,60 @@ void UstepperS32::checkOrientation(float distance)
 	this->pidDisabled = savedPidDisabled;
 }
 
-void UstepperS32::setMaxVelocity(float velocity, bool applyToDriver)
+void UstepperS32::updateConversionConstants(void)
 {
+	if (this->fullSteps == 0)
+		this->fullSteps = 200;
+	if (this->microSteps == 0)
+		this->microSteps = 256;
+
+	this->positionThresholdDeg = 180.0f / (float)this->fullSteps;
+	this->angleToStep = (float)this->fullSteps * (float)this->microSteps / 360.0f;
+	this->rpmToVelocity = (float)(279620.267 * (double)this->fullSteps * (double)this->microSteps) / (float)DRIVERCLOCKFREQ;
+	this->stepsPerSecondToRPM = 60.0f / ((float)this->microSteps * (float)this->fullSteps);
+	this->RPMToStepsPerSecond = ((float)this->microSteps * (float)this->fullSteps) / 60.0f;
+	this->stepTime = 16777216.0f / (float)DRIVERCLOCKFREQ;
+	this->rpmToVel = ((float)this->fullSteps * (float)this->microSteps) / (60.0f / this->stepTime);
+	this->velToRpm = (this->rpmToVel > 0.0f) ? (1.0f / this->rpmToVel) : 0.0f;
+}
+
+void UstepperS32::recalculateRampValues(void)
+{
+	double v = (double)this->maxVelocityFPS * (double)this->microSteps * (double)VELOCITYCONVERSION;
+	if (v > (double)0x7FFE00UL)
+		v = (double)0x7FFE00UL;
+	if (!(v >= 0.0))
+		v = 0.0;
+	this->maxVelocity = (float)v;
+
+	double a = (double)this->maxAccelerationFPS2 * (double)this->microSteps * (double)ACCELERATIONCONVERSION;
+	if (a > (double)0xFFFEUL)
+		a = (double)0xFFFEUL;
+	if (!(a >= 0.0))
+		a = 0.0;
+	this->maxAcceleration = (float)a;
+
+	double d = (double)this->maxDecelerationFPS2 * (double)this->microSteps * (double)ACCELERATIONCONVERSION;
+	if (d > (double)0xFFFEUL)
+		d = (double)0xFFFEUL;
+	if (!(d >= 0.0))
+		d = 0.0;
+	this->maxDeceleration = (float)d;
+}
+
+void UstepperS32::applyRampLimitsToDriver(void)
+{
+	if (!this->driverInitialized)
+		return;
+	this->driver.setVelocity((uint32_t)this->maxVelocity);
+	this->driver.setAcceleration((uint32_t)this->maxAcceleration);
+	this->driver.setDeceleration((uint32_t)this->maxDeceleration);
+}
+
+bool UstepperS32::setMaxVelocity(float velocity, bool applyToDriver)
+{
+	if (!isfinite(velocity))
+		return false;
 	float fps = fabsf(velocity);
 	this->maxVelocityFPS = fps;
 
@@ -300,24 +352,24 @@ void UstepperS32::setMaxVelocity(float velocity, bool applyToDriver)
 	{
 		this->torque.setMaxVelAcc(fps * 360.0f / (float)this->fullSteps,
 								  this->maxAccelerationFPS2 * 360.0f / (float)this->fullSteps);
-		return;
+		return true;
 	}
 
-	velocity *= (float)this->microSteps;
-	velocity = abs(velocity) * VELOCITYCONVERSION;
+	double raw = (double)fps * (double)this->microSteps * (double)VELOCITYCONVERSION;
+	bool clamped = (raw > (double)0x7FFE00UL);
+	if (clamped)
+		raw = (double)0x7FFE00UL;
+	this->maxVelocity = (float)raw;
 
-	this->maxVelocity = velocity;
-
-	if (applyToDriver == false)
-	{
-		return;
-	}
-	// Steps per second, has to be converted to microsteps
-	this->driver.setVelocity((uint32_t)(this->maxVelocity));
+	if (applyToDriver)
+		this->driver.setVelocity((uint32_t)this->maxVelocity);
+	return !clamped;
 }
 
-void UstepperS32::setMaxAcceleration(float acceleration, bool applyToDriver)
+bool UstepperS32::setMaxAcceleration(float acceleration, bool applyToDriver)
 {
+	if (!isfinite(acceleration))
+		return false;
 	float fps2 = fabsf(acceleration);
 	this->maxAccelerationFPS2 = fps2;
 
@@ -325,45 +377,136 @@ void UstepperS32::setMaxAcceleration(float acceleration, bool applyToDriver)
 	{
 		this->torque.setMaxVelAcc(this->maxVelocityFPS * 360.0f / (float)this->fullSteps,
 								  fps2 * 360.0f / (float)this->fullSteps);
-		return;
+		return true;
 	}
 
-	acceleration *= (float)this->microSteps;
-	acceleration = abs(acceleration) * ACCELERATIONCONVERSION;
+	double raw = (double)fps2 * (double)this->microSteps * (double)ACCELERATIONCONVERSION;
+	bool clamped = (raw > (double)0xFFFEUL);
+	if (clamped)
+		raw = (double)0xFFFEUL;
+	this->maxAcceleration = (float)raw;
 
-	this->maxAcceleration = acceleration;
-
-	if (applyToDriver == false)
-	{
-		return;
-	}
-
-	// Steps per second, has to be converted to microsteps
-	this->driver.setAcceleration((uint32_t)(this->maxAcceleration));
+	if (applyToDriver)
+		this->driver.setAcceleration((uint32_t)this->maxAcceleration);
+	return !clamped;
 }
 
-void UstepperS32::setMaxDeceleration(float deceleration, bool applyToDriver)
+bool UstepperS32::setMaxDeceleration(float deceleration, bool applyToDriver)
 {
+	if (!isfinite(deceleration))
+		return false;
 	float fps2 = fabsf(deceleration);
 	this->maxDecelerationFPS2 = fps2;
 
 	if (this->mode == TORQUE && this->torqueReady)
 	{
-		return;
+		return true;
 	}
 
-	deceleration *= (float)this->microSteps;
-	deceleration = abs(deceleration) * ACCELERATIONCONVERSION;
+	double raw = (double)fps2 * (double)this->microSteps * (double)ACCELERATIONCONVERSION;
+	bool clamped = (raw > (double)0xFFFEUL);
+	if (clamped)
+		raw = (double)0xFFFEUL;
+	this->maxDeceleration = (float)raw;
 
-	this->maxDeceleration = deceleration;
+	if (applyToDriver)
+		this->driver.setDeceleration((uint32_t)this->maxDeceleration);
+	return !clamped;
+}
 
-	if (applyToDriver == false)
+float UstepperS32::getMaxVelocity(void) const
+{
+	if (this->mode == TORQUE && this->torqueReady)
+		return this->maxVelocityFPS;
+	float scale = (float)this->microSteps * (float)VELOCITYCONVERSION;
+	return (scale > 0.0f) ? (this->maxVelocity / scale) : 0.0f;
+}
+
+float UstepperS32::getMaxAcceleration(void) const
+{
+	if (this->mode == TORQUE && this->torqueReady)
+		return this->maxAccelerationFPS2;
+	float scale = (float)this->microSteps * (float)ACCELERATIONCONVERSION;
+	return (scale > 0.0f) ? (this->maxAcceleration / scale) : 0.0f;
+}
+
+float UstepperS32::getMaxDeceleration(void) const
+{
+	if (this->mode == TORQUE && this->torqueReady)
+		return this->maxDecelerationFPS2;
+	float scale = (float)this->microSteps * (float)ACCELERATIONCONVERSION;
+	return (scale > 0.0f) ? (this->maxDeceleration / scale) : 0.0f;
+}
+
+bool UstepperS32::setMicrostepping(uint16_t microstepsPerFullStep)
+{
+	switch (microstepsPerFullStep)
 	{
-		return;
+	case 1:
+	case 2:
+	case 4:
+	case 8:
+	case 16:
+	case 32:
+	case 64:
+	case 128:
+	case 256:
+		break;
+	default:
+		return false;
 	}
 
-	// Steps per second, has to be converted to microsteps
-	this->driver.setDeceleration((uint32_t)(this->maxDeceleration));
+	if (microstepsPerFullStep == this->microSteps)
+		return true;
+
+	if (!this->driverInitialized)
+	{
+		this->microSteps = microstepsPerFullStep;
+		this->updateConversionConstants();
+		this->recalculateRampValues();
+		return true;
+	}
+
+	if (this->mode == DROPIN)
+		return false;
+
+	if (this->mode == TORQUE)
+	{
+		// Current-vector torque control does not use the microstep table;
+		// update MRES and the step-based conversion factors only.
+		if (!this->driver.setMicrostepping(microstepsPerFullStep))
+			return false;
+		this->microSteps = microstepsPerFullStep;
+		this->updateConversionConstants();
+		this->recalculateRampValues();
+		return true;
+	}
+
+	// NORMAL / CLOSEDLOOP: only while stopped at the target position.
+	if (this->driver.getVelocity() != 0)
+		return false;
+	int32_t pos = this->driver.getPosition();
+	int32_t target = (int32_t)this->driver.readRegister(XTARGET);
+	if (pos != target)
+		return false;
+
+	double scaled = (double)pos * (double)microstepsPerFullStep / (double)this->microSteps;
+	scaled = (scaled >= 0.0) ? (scaled + 0.5) : (scaled - 0.5);
+	if (scaled > (double)INT32_MAX || scaled < (double)INT32_MIN)
+		return false;
+	int32_t newPos = (int32_t)scaled;
+
+	if (!this->driver.setMicrostepping(microstepsPerFullStep))
+		return false;
+	this->driver.setPositionCounter(newPos);
+	this->driver.writeRegister(XTARGET, (uint32_t)newPos);
+	this->driver.xTarget = newPos;
+
+	this->microSteps = microstepsPerFullStep;
+	this->updateConversionConstants();
+	this->recalculateRampValues();
+	this->applyRampLimitsToDriver();
+	return true;
 }
 
 void UstepperS32::moveSteps(int32_t steps)
@@ -375,8 +518,8 @@ void UstepperS32::moveSteps(int32_t steps)
 		return;
 	}
 
-	this->driver.setDeceleration((uint16_t)(this->maxDeceleration));
-	this->driver.setAcceleration((uint16_t)(this->maxAcceleration));
+	this->driver.setDeceleration((uint32_t)(this->maxDeceleration));
+	this->driver.setAcceleration((uint32_t)(this->maxAcceleration));
 	this->driver.setVelocity((uint32_t)(this->maxVelocity));
 
 	// Get current position
@@ -606,7 +749,7 @@ bool UstepperS32::setLoopMode(uint8_t newLoopMode)
 			float torquePos = this->torque.getPositionDeg();
 			mainTimerPause();
 			this->torque.stop();
-			this->driver.init();
+			this->driver.init(this->microSteps);
 			// Keep the raw encoder angle convention used by torque mode so the
 			// open/closed-loop coordinate matches the torque position after a
 			// runtime control-mode switch (same as setup(TORQUE) skipping the
@@ -1042,16 +1185,7 @@ void UstepperS32::setFullSteps(uint16_t fullSteps)
 		return;
 
 	this->fullSteps = fullSteps;
-	this->positionThresholdDeg = 180.0f / (float)this->fullSteps;
-	this->angleToStep = (float)this->fullSteps * (float)this->microSteps / 360.0;
-	this->rpmToVelocity = (float)(279620.267 * fullSteps * microSteps) / (DRIVERCLOCKFREQ);
-	this->stepsPerSecondToRPM = 60.0 / ((float)this->microSteps * (float)this->fullSteps);
-	this->RPMToStepsPerSecond = ((float)this->microSteps * (float)this->fullSteps) / 60.0;
-	if (this->stepTime > 0.0f)
-	{
-		this->rpmToVel = ((float)this->fullSteps * (float)this->microSteps) / (60.0 / this->stepTime);
-		this->velToRpm = 1.0 / this->rpmToVel;
-	}
+	this->updateConversionConstants();
 	if (this->torqueReady)
 	{
 		this->torque.setFullSteps(fullSteps);

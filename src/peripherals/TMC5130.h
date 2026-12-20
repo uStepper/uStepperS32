@@ -22,8 +22,21 @@ class TMC5130
 		 *
 		 *				This function initiates all the registers of the motor driver.
 		 *
+		 * @param[in]	microstepsPerFullStep - microstep resolution (1..256, power of two)
 		 */
-	void init();
+	void init(uint16_t microstepsPerFullStep = 256);
+	/**
+		 * @brief		Change the microstep resolution (CHOPCONF.MRES).
+		 *
+		 *				The driver must already be initialised. Other CHOPCONF
+		 *				settings are preserved.
+		 *
+		 * @param[in]	microstepsPerFullStep - 1, 2, 4, 8, 16, 32, 64, 128 or 256
+		 * @return		true if applied, false for an unsupported resolution
+		 */
+	bool setMicrostepping(uint16_t microstepsPerFullStep);
+	/** @brief Get the configured microsteps per full step. */
+	uint16_t getMicrostepping(void) const { return microSteps; }
 	/**
 		 * @brief		Set the motor position
 		 *
@@ -263,6 +276,8 @@ class TMC5130
 	uint8_t current = 16;
 	uint8_t holdCurrent = 0;
 	uint8_t holdDelay = 0;
+	/** Selected microstep resolution; 256 = MRES 0. */
+	uint16_t microSteps = 256;
 	/** STOP, VELOCITY, POSITION*/
 	uint8_t mode = DRIVER_STOP;
 	Semaphore semaphore;

@@ -139,6 +139,7 @@ outside |e| >  y_eff :  T = sign(e) * T_limit
 ## API summary
 
 ```cpp
+stepper.setMicrostepping(64);                 // optional before setup(); 1..256, default 256
 stepper.setup(TORQUE, 200);
 stepper.setMotorParameters(0.42f, 1.7f, 200); // N.m, A, full steps/rev
 stepper.setResponse(3);                       // 1 soft .. 5 stiff
@@ -168,7 +169,12 @@ stepper.getElectricalCalibrationFault();
 
 `moveAngle()`, `moveToAngle()` and `moveSteps()` are routed through the torque
 controller in `TORQUE` mode; `getMotorState(POSITION_REACHED)` uses half a full
-step as threshold. Removed in the review cleanup: `setMinCurrent()`,
+step as threshold. TORQUE current-vector control does not depend on the TMC
+microstep table; `setMicrostepping()` still keeps `moveSteps()` units and MRES
+configuration consistent and is preserved when switching loop modes. For
+NORMAL/CLOSEDLOOP acceleration limits and microstepping usage, see the README.
+
+Removed in the review cleanup: `setMinCurrent()`,
 `setStictionKick()`, `setFrictionComp()`, `getLoadAngleDeg()`, `getCP()`,
 `getRP()`, `getTargetLAT()` (documented-but-dead API).
 

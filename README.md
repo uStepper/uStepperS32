@@ -1,7 +1,8 @@
 # uStepper S32
 
-The library contains support for driving the stepper S32, reading out encoder data. A few examples are included to show the functionality of the library.
-The library is supported and tested with in Arduino IDE 1.8.15.
+The uStepper S32 library provides step/direction, closed-loop, drop-in and
+encoder-based torque/compliant control, with examples and Modbus RTU support.
+Tested with Arduino IDE 1.8.15 or newer.
 
 For more information, visit www.ustepper.com
 
@@ -14,12 +15,54 @@ For more information, visit www.ustepper.com
 | `DROPIN` | Drop-in StepStick-compatible closed-loop operation | Compatibility feature for existing controller boards |
 | `CLOSEDLOOP` | Legacy encoder correction around the TMC ramp generator | Deprecated; new designs should use `TORQUE` with `setPosition()` |
 
+## Microstepping and motion limits
+
+The default microstepping resolution is **256 microsteps per full step**. Change
+it before `setup()` so the driver and all conversions are configured together:
+
+```cpp
+stepper.setMicrostepping(64);   // 1, 2, 4, 8, 16, 32, 64, 128 or 256
+stepper.setup(NORMAL, 200);     // full steps per revolution
+uint16_t res = stepper.getMicrostepping();
+```
+
+`setMicrostepping()` returns `false` for an unsupported value. It can also be
+called after `setup()` while the motor is stationary in NORMAL/CLOSEDLOOP mode
+(position counters are rescaled). In DROPIN mode call it before `setup()`; the
+value must be a multiple of the dropin external step size. TORQUE current-vector
+control is independent of the microstep table, but the setting still updates
+`moveSteps()` units and is preserved across loop switches.
+
+The TMC5130 acceleration registers (`AMAX`/`DMAX`) are 16-bit and velocity
+(`VMAX`) is 23-bit, so the selected microstepping limits the maximum ramp
+values:
+
+| Microstepping | Max acceleration, 200-step motor |
+|---|---|
+| 256 | ~11 636 fullsteps/s^2 (~58 rev/s^2) |
+| 128 | ~23 272 fullsteps/s^2 (~116 rev/s^2) |
+| 64 | ~46 544 fullsteps/s^2 (~233 rev/s^2) |
+
+The setters clamp to the hardware limit instead of overflowing:
+
+```cpp
+if (!stepper.setMaxAcceleration(100.0f * 200.0f)) {
+  Serial.print(F("Clamped to "));
+  Serial.println(stepper.getMaxAcceleration()); // applied fullsteps/s^2
+}
+```
+
+`setMaxAcceleration()`, `setMaxDeceleration()` and `setMaxVelocity()` return
+`true` when applied exactly and `false` when invalid or clamped. Get the applied
+values with `getMaxAcceleration()`, `getMaxDeceleration()` and
+`getMaxVelocity()`.
+
 ## Example overview
 
 The examples are grouped by purpose:
 
-- `01_Basics` — fixed upload-and-run examples with no serial commands:
-  `BasicMove`, `ContinuousRotation`
+- `01_Basics` - fixed upload-and-run examples with no serial commands:
+  `BasicMove`, `ContinuousRotation`, `Microstepping`
 - `02_Control` — minimal control examples:
   `BasicTorque`, `CompliantPosition`, `EncoderCalibration`
 - `03_Applications` — complete application and interface examples:
@@ -37,78 +80,62 @@ position-control designs use `CompliantPosition` and `TORQUE` mode.
 
 Torque control documentation: [`docs/TORQUE_CONTROL.md`](docs/TORQUE_CONTROL.md).
 
-Implementation and verification summary: [`docs/WORK_SUMMARY.md`](docs/WORK_SUMMARY.md).
-
 ## How to program
 
-**Follow this after completing the installation section further down.**
+After installing the board package and library (see **Installation** below):
 
-uStepper S32 boards are programmed with the built-in STM32 HID bootloader, so
-uploading works directly from the Arduino IDE without touching the
-"boot" and "reset" switches:
-
- 1. Attach the uStepper S32 to your PC and select it under **Tools -> Port**
-    (it enumerates as a USB CDC serial port).
- 2. Under **Tools -> Upload method** select **"HID Bootloader 2.2"**.
- 3. Compile and press **Upload**.
+1. Connect the uStepper S32 and select it under **Tools -> Port** (USB CDC
+   serial port).
+2. Under **Tools -> Upload method** select **HID Bootloader 2.2**.
+3. Compile and press **Upload**.
 
 Notes:
- - Your sketch must initialize the USB CDC port (`Serial.begin(...)`) for the
-   upload to reset the board into the bootloader automatically. With the
-   uStepper STM32 board package `Serial` is the USB CDC port; UART6 is
-   available as `Serial6` and UART2 as `Serial2`.
- - If a sketch never initializes USB CDC, uploading still works, but you may
-   have to press the **reset** switch once when the upload starts.
- - Boards still running the original ST DFU-only firmware must be provisioned
-   with the HID bootloader once. See the `extras/hid_bootloader` folder of the
-   [uStepperSTM32Hardware](https://github.com/uStepper/uStepperSTM32Hardware)
-   repository for the binary and flashing instructions.
- - Recovery: holding **boot** and pressing **reset** always enters the ST ROM
-   DFU bootloader, so a board can be recovered with
-   **"STM32CubeProgrammer (DFU)"**.
-
-Older/unprovisioned boards (STM32CubeProgrammer DFU method):
- - Press and hold down the "boot" switch.
- - Press the "reset" switch and release it again and then.
- - Release the "boot" switch.
- - Press upload in the Arduino IDE.
+- The sketch must call `Serial.begin(...)` for automatic upload reset. With the
+  uStepper STM32 board package `Serial` is USB CDC; `Serial6` is UART6 and
+  `Serial2` is UART2.
+- If a sketch does not initialize USB CDC, press **reset** once when upload
+  starts.
+- Boards running the original ST DFU-only firmware need the HID bootloader
+  provisioned once: see `extras/hid_bootloader` in
+  [uStepperSTM32Hardware](https://github.com/uStepper/uStepperSTM32Hardware).
+- Recovery: hold **boot** and press **reset** to enter ST ROM DFU; recover with
+  STM32CubeProgrammer (DFU).
 
 ## Installation
 
-Installation is split into two parts - Hardware and Library. Both are required to use the uStepper S32 boards.
-A video tutorial walking you through the below steps can be found here: https://youtu.be/CyVZvoLPSM4
+Install both the board package and the library. A video tutorial is available
+here: https://youtu.be/CyVZvoLPSM4
 
-### Hardware Installation 
+### Board package
 
-First of you need to install the STM32 CUBE Programmer from here: https://www.st.com/en/development-tools/stm32cubeprog.html
+Install [STM32CubeProgrammer](https://www.st.com/en/development-tools/stm32cubeprog.html)
+for DFU recovery.
 
-To add hardware support for uStepper in the Arduino IDE (1.8.8+) do the following:
- - Open Arduino
- - Go to "File->preferences"
- - Almost at the bottom there is a field stating: "Additional Boards Manager URLs" insert this url: https://raw.githubusercontent.com/uStepper/uStepperSTM32Hardware/master/package.json
- - Press OK
- - Go to "Tools->Board->Boards Manager..."
- - Go to the bottom (after it has loaded new files) select "uStepper STM32 boards" and press install
+In Arduino IDE 1.8.8 or newer:
+1. Open **File -> Preferences** and add this URL to
+   **Additional Boards Manager URLs**:
+   `https://raw.githubusercontent.com/uStepper/uStepperSTM32Hardware/master/package.json`
+2. Open **Tools -> Board -> Boards Manager**, search for **uStepper STM32
+   boards** and install the package.
+3. Select the uStepper board under **Tools -> Board** and **HID Bootloader 2.2**
+   under **Tools -> Upload method**.
 
-You have now added uStepper STM32 hardware support and should be able to select uStepper STM32 boards under tools -> boards.
+### Library
 
-### Library Installation
-
-To add the uStepper S32 library do the following:
-- Open Arduino IDE (Version 1.8.8 or above)
-- Go to "Sketch->Include Library->Manage Libraries..."
-- Search for "uStepper S32"
-- Select "uStepper S32" and press install
-- Close Library Manager
+1. Open **Sketch -> Include Library -> Manage Libraries...**
+2. Search for **uStepper S32** and install it.
 
 ## Documentation
-The documentation for this library can be found at the following URL: https://ustepper.com/docs/usteppers32/html/index.html
 
-### Modbus Interface Documentation
-[Modbus Documentation](./docs/ModbusUtilitiesDocumentation.md)
+- Torque and compliant position control: [`docs/TORQUE_CONTROL.md`](docs/TORQUE_CONTROL.md)
+- Modbus register map: [`docs/ModbusUtilitiesDocumentation.md`](docs/ModbusUtilitiesDocumentation.md)
+- Library API reference: https://ustepper.com/docs/usteppers32/html/index.html
 
-## Known bugs / limitations
+## Known limitations
 
+- Microstepping limits the maximum TMC5130 ramp acceleration/velocity (see
+  **Microstepping and motion limits**). The setters clamp and return `false` if
+  the request does not fit; use the getters to read the applied values.
 - Drop-in settings (gains, currents, invert) are RAM only; they are not stored across
   power cycles. Set them in the sketch or via the serial CLI for the current session.
 - Drop-in PID tuning depends on the mechanical setup; all gains are specified in
@@ -125,6 +152,11 @@ The documentation for this library can be found at the following URL: https://us
 
 ## Change Log
 Version 1.5.0 (review branch):
+	- Added microstepping API `setMicrostepping()` / `getMicrostepping()` (1..256,
+	  default 256; mode-safe MRES handling across TORQUE/open/closed transitions);
+	  `setMaxAcceleration`/`setMaxDeceleration`/`setMaxVelocity` now clamp safely
+	  to TMC register limits and return `bool`, with applied-value getters; new
+	  Microstepping example and microstepping enabled in existing examples
 	- Modbus: restored legacy default mode 0, acceleration register unit = rev/s^2,
 	  added compliant-position/torque profile (registers 30..69),
 	  new ModbusSlaveCompliantPosition example; examples and the uStepper WiFi Shield

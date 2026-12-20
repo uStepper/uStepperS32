@@ -15,8 +15,31 @@ TMC5130::TMC5130() : spiHandle(
 {
 }
 
-void TMC5130::init()
+// TMC5130 CHOPCONF.MRES: 0 = 256 microsteps ... 8 = full step.
+static int8_t microstepsToMres(uint16_t microsteps)
 {
+	switch (microsteps)
+	{
+	case 256: return 0;
+	case 128: return 1;
+	case 64: return 2;
+	case 32: return 3;
+	case 16: return 4;
+	case 8: return 5;
+	case 4: return 6;
+	case 2: return 7;
+	case 1: return 8;
+	default: return -1;
+	}
+}
+
+void TMC5130::init(uint16_t microstepsPerFullStep)
+{
+	if (microstepsToMres(microstepsPerFullStep) < 0)
+		microstepsPerFullStep = 256;
+	this->microSteps = microstepsPerFullStep;
+	uint8_t mres = (uint8_t)microstepsToMres(this->microSteps);
+
 	this->enablePin.configureOutput();
 	this->enablePin.set(); //Set EN high
 	this->spiHandle.init();
@@ -37,7 +60,7 @@ void TMC5130::init()
 	this->enableStealth();
 
 	/* Set all-round chopper configuration */
-	this->writeRegister(CHOPCONF, TOFF(2) | TBL(2) | HSTRT_TFD(4) | HEND(0) | DEDGE(0));
+	this->writeRegister(CHOPCONF, MRES(mres) | TOFF(2) | TBL(2) | HSTRT_TFD(4) | HEND(0) | DEDGE(0));
 
 	/* Set startup ramp mode */
 	this->setRampMode(POSITIONING_MODE);
@@ -54,6 +77,19 @@ void TMC5130::init()
 	uint32_t t0 = millis();
 	while (this->readRegister(VACTUAL) != 0 && (millis() - t0) < 1000)
 		;
+}
+
+bool TMC5130::setMicrostepping(uint16_t microstepsPerFullStep)
+{
+	int8_t mres = microstepsToMres(microstepsPerFullStep);
+	if (mres < 0)
+		return false;
+	this->microSteps = microstepsPerFullStep;
+	uint32_t chopconf = (uint32_t)this->readRegister(CHOPCONF);
+	chopconf &= ~(0x0FUL << 24);
+	chopconf |= (uint32_t)MRES((uint32_t)mres);
+	this->writeRegister(CHOPCONF, chopconf);
+	return true;
 }
 
 int32_t TMC5130::getVelocity(void)
@@ -525,9 +561,12 @@ void TMC5130::configureDirect(uint8_t irun)
 	this->spiPin.set();
 
 	// SpreadCycle, direct mode, internal current scaling reference as on the board.
+	int8_t mres = microstepsToMres(this->microSteps);
+	if (mres < 0)
+		mres = 0;
 	this->writeRegister(GCONF, EN_PWM_MODE(0) | I_SCALE_ANALOG(1) | (1UL << 16));
 	this->writeRegister(CHOPCONF,
-						MRES(0) | INTPOL(0) | DEDGE(0) |
+						MRES((uint32_t)mres) | INTPOL(0) | DEDGE(0) |
 						TBL(2) | TOFF(5) | HSTRT_TFD(4) | HEND(0));
 	this->writeRegister(COOLCONF, 0);
 	this->writeRegister(TCOOLTHRS, 0);

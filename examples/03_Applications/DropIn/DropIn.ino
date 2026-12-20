@@ -15,7 +15,10 @@ UstepperS32 stepper;
 
 void setup()
 {
-	// put your setup code here, to run once:
+	// Optional: microstepping resolution before setup().
+	// For DROPIN it must be a multiple of the external step size (default 16).
+	stepper.setMicrostepping(64);
+
 	stepper.setup(DROPIN);				  //Initialisation of the uStepper S32
 	stepper.dropin.setProportional(10.0);
 	stepper.dropin.setIntegral(0.0);
