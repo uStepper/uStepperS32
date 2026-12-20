@@ -116,6 +116,12 @@ void UstepperS32::setup(uint8_t mode,
 	// Set the mode before the timer interrupt is enabled so that the timer
 	// callback dispatches to the right handler from its first tick.
 	this->mode = mode;
+	if (mode == CLOSEDLOOP)
+		this->loopMode = LOOP_CLOSED;
+	else if (mode == TORQUE)
+		this->loopMode = LOOP_COMPLIANT;
+	else
+		this->loopMode = LOOP_OPEN;
 
 	if (mode == DROPIN)
 	{
@@ -150,6 +156,7 @@ void UstepperS32::setup(uint8_t mode,
 			this->torque.stop();
 			this->torqueReady = false;
 			this->torqueFault = 1;
+			this->loopMode = LOOP_OPEN;
 			return;
 		}
 		mainTimerSetFrequency((uint32_t)TORQUE_FAST_HZ);
@@ -274,6 +281,10 @@ void UstepperS32::checkOrientation(float distance)
 		this->shaftDir = 1;
 		this->driver.setShaftDirection(this->shaftDir);
 	}
+	// Standard orientation convention: positive command increases encoder
+	// angle-moved. The runtime unified convention is the opposite sign.
+	this->shaftDirUnified = false;
+	this->closedLoopMeasuredInvert = false;
 
 	// Restore the previous mode without forcing CLOSEDLOOP.
 	this->mode = savedMode;
@@ -556,12 +567,145 @@ void UstepperS32::enablePid(void)
 {
 	this->pidDisabled = 0;
 	this->mode = CLOSEDLOOP;
+	this->loopMode = LOOP_CLOSED;
 }
 
 void UstepperS32::disablePid(void)
 {
 	this->pidDisabled = 1;
 	this->mode = NORMAL;
+	this->loopMode = LOOP_OPEN;
+}
+
+bool UstepperS32::setLoopMode(uint8_t newLoopMode)
+{
+	if (newLoopMode > LOOP_DIRECT_TORQUE)
+		return false;
+	if (this->mode == DROPIN)
+		return false;
+
+	if (newLoopMode == LOOP_OPEN || newLoopMode == LOOP_CLOSED)
+	{
+		uint8_t target = (newLoopMode == LOOP_CLOSED) ? CLOSEDLOOP : NORMAL;
+		if (this->mode == TORQUE)
+		{
+			// Leave direct-current torque control and restore the step/dir driver.
+			mainTimerPause();
+			this->torque.stop();
+			this->driver.init();
+			this->encoderCalibration.loadFromFlash();
+			this->encoder.setCalibration(&this->encoderCalibration);
+			this->mode = target;
+			this->pidDisabled = (target == CLOSEDLOOP) ? 0 : 1;
+			this->setMaxAcceleration(this->maxAccelerationFPS2);
+			this->setMaxDeceleration(this->maxDecelerationFPS2);
+			this->setMaxVelocity(this->maxVelocityFPS);
+			this->driver.setRampMode(POSITIONING_MODE);
+			this->calibrateUnifiedDirection();
+			this->loopMode = newLoopMode;
+			mainTimerSetDefaultFrequency();
+			mainTimerStart();
+			return true;
+		}
+		this->mode = target;
+		this->pidDisabled = (target == CLOSEDLOOP) ? 0 : 1;
+		this->loopMode = newLoopMode;
+		return true;
+	}
+
+	// Compliant position / direct torque need the boot-time electrical calibration.
+	if (!this->torqueReady)
+		return false;
+
+	if (this->mode != TORQUE)
+	{
+		if (this->mode != NORMAL && this->mode != CLOSEDLOOP)
+			return false;
+		// Bring any open/closed-loop motion to a stop before taking over the driver.
+		this->stop(HARD);
+		mainTimerPause();
+		this->encoder.setCalibration(nullptr);
+		this->torque.resume();
+		this->torque.setMaxVelAcc(
+			this->maxVelocityFPS * 360.0f / (float)this->fullSteps,
+			this->maxAccelerationFPS2 * 360.0f / (float)this->fullSteps);
+		this->mode = TORQUE;
+		mainTimerSetFrequency((uint32_t)TORQUE_FAST_HZ);
+		this->loopMode = newLoopMode;
+		mainTimerStart();
+		return true;
+	}
+
+	this->loopMode = newLoopMode;
+	return true;
+}
+
+void UstepperS32::calibrateUnifiedDirection(void)
+{
+	if (this->shaftDirUnified)
+	{
+		this->driver.setShaftDirection(this->shaftDir);
+		return;
+	}
+	// Timer must be paused here. Make a tiny probe move to learn which
+	// SHAFT_DIR setting makes positive driver steps increase the raw encoder
+	// angle (= increase torque position), then return to the start.
+	this->shaftDir = 0;
+	this->driver.setShaftDirection(0);
+	this->driver.setPositionCounter(0);
+	this->driver.setPosition(0);
+	// Let any residual motion from torque mode settle before measuring.
+	float prev = 0.0f;
+	uint32_t tSettle = millis();
+	do
+	{
+		this->encoder.sample();
+		prev = this->encoder.getAngleMoved();
+		delay(10);
+		this->encoder.sample();
+	} while (fabsf(this->encoder.getAngleMoved() - prev) > 0.2f && (millis() - tSettle) < 300);
+	float startAngle = this->encoder.getAngleMoved();
+	const int32_t probe = 256; // 256 microsteps = 1.8 deg with 256 usteps/fullstep
+	this->driver.setPosition(probe);
+	uint32_t t0 = millis();
+	while (this->driver.getPosition() != probe && (millis() - t0) < 500)
+		delayMicroseconds(200);
+	delay(15);
+	float pBefore = 0.0f;
+	do
+	{
+		this->encoder.sample();
+		pBefore = this->encoder.getAngleMoved();
+		delay(5);
+		this->encoder.sample();
+	} while (fabsf(this->encoder.getAngleMoved() - pBefore) > 0.2f && (millis() - t0) < 800);
+	float moved = this->encoder.getAngleMoved() - startAngle;
+	if (!(moved < -0.2f))
+	{
+		// Positive steps did not decrease encoder angle-moved (= increase raw
+		// angle / torque position): reverse the shaft direction.
+		this->shaftDir = 1;
+		this->driver.setShaftDirection(1);
+		int32_t cur = this->driver.getPosition();
+		this->driver.setPosition(cur + probe);
+		t0 = millis();
+		while (this->driver.getPosition() != (cur + probe) && (millis() - t0) < 500)
+			delayMicroseconds(200);
+		delay(15);
+	}
+	else
+	{
+		this->driver.setPosition(0);
+		t0 = millis();
+		while (this->driver.getPosition() != 0 && (millis() - t0) < 500)
+			delayMicroseconds(200);
+		delay(15);
+	}
+	this->driver.setPositionCounter(0);
+	this->driver.setPosition(0);
+	this->encoder.sample();
+	this->shaftDirUnified = true;
+	this->closedLoopMeasuredInvert = true;
 }
 
 void UstepperS32::enableClosedLoop(void)
@@ -579,6 +723,11 @@ void UstepperS32::setRPM(float rpm)
 	if (!isfinite(rpm) || this->rpmToVelocity <= 0.0f)
 	{
 		rpm = 0.0f;
+	}
+	if (this->mode == TORQUE && this->torqueReady)
+	{
+		this->torque.setVelocityDegS(rpm * 6.0f);
+		return;
 	}
 
 	// Clamp to the signed 24-bit VACTUAL range (0x7FFE00 is the register limit).

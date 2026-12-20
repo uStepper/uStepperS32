@@ -10,11 +10,14 @@ uint16_t ModbusUtils::regs[2];
 
 // State tracking
 uint8_t ModbusUtils::baseMode = NORMAL;
+uint8_t ModbusUtils::loopModeRequested = LOOP_OPEN;
 uint8_t ModbusUtils::previousMode = 0xFF;
 uint8_t ModbusUtils::commandState = CMD_STATE_IDLE;
 uint32_t ModbusUtils::lastCommandTime = 0;
 uint16_t ModbusUtils::lastCommandSeq[4] = {0, 0, 0, 0};
 bool ModbusUtils::initialized = false;
+float ModbusUtils::lastAbsTarget = 0.0f;
+bool ModbusUtils::absTargetValid = false;
 
 uint16_t ModbusUtils::shadowBrakeMode = 0;
 uint16_t ModbusUtils::shadowLoopMode = 0;
@@ -97,6 +100,7 @@ void ModbusUtils::modbusEnable(UstepperS32 *stepper, uint8_t id, uint32_t baud, 
 
     commandState = CMD_STATE_IDLE;
     previousMode = 0xFF;
+    absTargetValid = false;
     for (uint8_t i = 0; i < 4; i++) {
         lastCommandSeq[i] = 0;
     }
@@ -120,12 +124,13 @@ void ModbusUtils::modbusEnable(UstepperS32 *stepper, uint8_t id, uint32_t baud, 
     shadowZeroCmd = 0;
     shadowClearFaultCmd = 0;
 
-    // Mirror the actual loop mode state.
-    uint16_t loopMirror = (stepper != nullptr && stepper->mode == CLOSEDLOOP) ? 1 : 0;
-    if (torqueMode) {
-        loopMirror = 1;
+    // Official unified loop mode (0 open, 1 closed, 2 compliant, 3 direct torque).
+    uint16_t loopMirror = (stepper != nullptr) ? stepper->getLoopMode() : LOOP_OPEN;
+    if (loopMirror > LOOP_DIRECT_TORQUE) {
+        loopMirror = LOOP_OPEN;
     }
     mb.Hreg(22, loopMirror);
+    loopModeRequested = (uint8_t)loopMirror;
     shadowLoopMode = loopMirror;
 
     lastTelemetryMs = 0;
@@ -141,9 +146,57 @@ void ModbusUtils::handleModbus(UstepperS32 *stepper) {
     // Process Modbus tasks once per call.
     mb.task();
 
-    const bool torqueMode = (stepper->mode == TORQUE) && stepper->torqueReady;
     const bool dropinMode = (baseMode == DROPIN) || (stepper->mode == DROPIN);
-    const bool closedLoopAllowed = (baseMode == NORMAL || baseMode == CLOSEDLOOP) && !torqueMode && !dropinMode;
+    const uint16_t opModeReg = mb.Hreg(17);
+
+    // --- Unified loop mode register (22) ---
+    // 0 open loop, 1 closed loop, 2 compliant position, 3 direct torque.
+    // Writes switch the drive at runtime when supported by the firmware
+    // (compliant/direct torque need a TORQUE-calibrated sketch).
+    if (!dropinMode) {
+        uint16_t loopModeReg = mb.Hreg(22);
+        if (loopModeReg != shadowLoopMode) {
+            if (loopModeReg <= LOOP_DIRECT_TORQUE) {
+                loopModeRequested = (uint8_t)loopModeReg;
+            }
+            shadowLoopMode = loopModeReg;
+        }
+        // Legacy Modbus Operation Mode 4 selects direct torque while the loop
+        // request is compliant; switching mode back restores compliant.
+        bool legacyDirect = (opModeReg == 4) && stepper->torqueReady &&
+                            (loopModeRequested == LOOP_COMPLIANT);
+        uint8_t requested = legacyDirect ? (uint8_t)LOOP_DIRECT_TORQUE : loopModeRequested;
+        uint8_t currentLoop = stepper->getLoopMode();
+        if (requested != currentLoop) {
+            if (stepper->setLoopMode(requested)) {
+                previousMode = 0xFF;
+                commandState = CMD_STATE_IDLE;
+                // Hold the current shaft position when entering compliant
+                // position control from open/closed loop (the two modes use
+                // opposite angle sign conventions).
+                if (requested == LOOP_COMPLIANT && currentLoop <= LOOP_CLOSED) {
+                    writeFloatAt(8, stepper->getPositionDeg());
+                }
+            } else if (!legacyDirect) {
+                // Unsupported on this firmware (e.g. standard NORMAL-only sketch):
+                // keep the actual loop mode.
+                loopModeRequested = currentLoop;
+            }
+        }
+        uint16_t actualLoop = stepper->getLoopMode();
+        if (mb.Hreg(22) != actualLoop) {
+            mb.Hreg(22, actualLoop);
+        }
+        shadowLoopMode = actualLoop;
+    } else {
+        uint16_t actualLoop = stepper->getLoopMode();
+        if (mb.Hreg(22) != actualLoop) {
+            mb.Hreg(22, actualLoop);
+        }
+        shadowLoopMode = actualLoop;
+    }
+
+    const bool torqueMode = (stepper->mode == TORQUE) && stepper->torqueReady;
 
     // Cheap telemetry (no SPI): encoder angle and encoder RPM.
     writeFloatAt(0, stepper->encoder.getAngleMoved());
@@ -158,7 +211,7 @@ void ModbusUtils::handleModbus(UstepperS32 *stepper) {
         mb.Hreg(6, stepper->getMotorState() ? 1 : 0); // 0 = target reached, 1 = moving/not reached
         mb.Hreg(7, stepper->isStalled() ? 1 : 0);     // 1 = stalled
 
-        if (stepper->torqueReady) {
+        if (torqueMode) {
             writeFloatAt(52, stepper->getPositionDeg());
             writeFloatAt(54, stepper->getTorque());
             writeFloatAt(56, stepper->getCurrentA());
@@ -237,30 +290,6 @@ void ModbusUtils::handleModbus(UstepperS32 *stepper) {
             float stepsSpeed = maxSpeed * (float)stepper->fullSteps / 60.0f;
             stepper->setMaxVelocity(stepsSpeed);
         }
-    }
-
-    // Loop mode register (22): 0 = open loop / NORMAL, 1 = closed loop / CLOSEDLOOP.
-    uint16_t loopModeReg = mb.Hreg(22);
-    if (loopModeReg != shadowLoopMode) {
-        shadowLoopMode = loopModeReg;
-        if (closedLoopAllowed) {
-            if (loopModeReg == 0) {
-                stepper->disableClosedLoop();
-            } else if (loopModeReg == 1) {
-                stepper->enableClosedLoop();
-            }
-        }
-    }
-    // Mirror the actual loop state back to the register.
-    {
-        uint16_t loopMirror = (stepper->mode == CLOSEDLOOP) ? 1 : 0;
-        if (baseMode == TORQUE) {
-            loopMirror = 1;
-        }
-        if (mb.Hreg(22) != loopMirror) {
-            mb.Hreg(22, loopMirror);
-        }
-        shadowLoopMode = loopMirror;
     }
 
     // --- Compliant position / torque profile (TORQUE mode only) ---
@@ -371,23 +400,35 @@ void ModbusUtils::handleModbus(UstepperS32 *stepper) {
         shadowOutputs = outActual;
     }
 
+    if (dropinMode) {
+        // DROPIN is controlled by the external STEP/DIR pins; ignore Modbus motion.
+        return;
+    }
+
+    // Direct torque loop mode (3): registers 47/48 command the torque directly;
+    // the motion operation mode is ignored until the loop mode is changed.
+    if (stepper->getLoopMode() == LOOP_DIRECT_TORQUE) {
+        if (torqueMode) {
+            float torqueCmd = readFloatAt(47);
+            if (isValidFloat(torqueCmd)) {
+                stepper->setTorque(torqueCmd);
+            }
+        }
+        previousMode = 0xFF;
+        commandState = CMD_STATE_IDLE;
+        return;
+    }
+
     // Operation mode register (17): 0..4 valid, 0xFFFF / >4 = no motion command.
-    uint16_t modeReg = mb.Hreg(17);
+    uint16_t modeReg = opModeReg;
     if (modeReg > 4) {
         previousMode = 0xFF;
         commandState = CMD_STATE_IDLE;
         return;
     }
     uint8_t mode = (uint8_t)modeReg;
-
-    // Mode 1 (setRPM) is not supported in TORQUE mode (driver is in direct-current mode).
-    if (torqueMode && mode == 1) {
-        previousMode = mode;
-        commandState = CMD_STATE_IDLE;
-        return;
-    }
-    // Mode 4 (direct torque) is only valid in TORQUE mode.
-    if (!torqueMode && mode == 4) {
+    if (mode == 4) {
+        // Legacy direct-torque alias handled through loop mode above.
         previousMode = mode;
         commandState = CMD_STATE_IDLE;
         return;
@@ -395,18 +436,18 @@ void ModbusUtils::handleModbus(UstepperS32 *stepper) {
 
     if (mode != previousMode) {
         commandState = CMD_STATE_IDLE;
-        // Entering moveToAngle mode: stop any current motion and preload the
-        // target with the current angle so the motor does not jump.
+        absTargetValid = false;
+        // Entering absolute-angle mode: stop any current motion and preload the
+        // target with the current physical angle (opposite sign to the legacy
+        // encoder angle-moved register) so the motor does not jump.
         if (mode == 0 && !dropinMode && !torqueMode) {
             stepper->stop(HARD);
-            writeFloatAt(8, stepper->encoder.getAngleMoved());
+            float currentAngle = stepper->closedLoopMeasuredInvert
+                                     ? -stepper->encoder.getAngleMoved()
+                                     : stepper->encoder.getAngleMoved();
+            writeFloatAt(8, currentAngle);
         }
         previousMode = mode;
-    }
-
-    if (dropinMode) {
-        // DROPIN is controlled by the external STEP/DIR pins; ignore Modbus motion.
-        return;
     }
 
     // Detect new commands for the command-based modes (2 and 3).
@@ -428,9 +469,25 @@ void ModbusUtils::handleModbus(UstepperS32 *stepper) {
     float receivedValue = (mode == 4) ? readFloatAt(47) : registersToFloat(mode);
 
     switch (mode) {
-        case 0: // moveToAngle / compliant position - continuous mode, validated float
+        case 0: // absolute angle: continuous in TORQUE, change-triggered in open/closed loop
             if (isValidFloat(receivedValue)) {
-                stepper->moveToAngle(receivedValue);
+                if (torqueMode) {
+                    stepper->moveToAngle(receivedValue);
+                } else if (!absTargetValid || receivedValue != lastAbsTarget) {
+                    // One-shot absolute move. The angle reference follows the
+                    // active shaft-direction convention (unified torque
+                    // convention uses -encoder_angle_moved; standard
+                    // orientation uses encoder_angle_moved).
+                    lastAbsTarget = receivedValue;
+                    absTargetValid = true;
+                    float currentAngle = stepper->closedLoopMeasuredInvert
+                                             ? -stepper->encoder.getAngleMoved()
+                                             : stepper->encoder.getAngleMoved();
+                    float delta = receivedValue - currentAngle;
+                    if (fabsf(delta) > 0.001f) {
+                        stepper->moveAngle(delta);
+                    }
+                }
             }
             break;
 

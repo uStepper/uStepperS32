@@ -35,12 +35,18 @@ class TorqueController
 
 	void init(UstepperS32 *parent);
 	void start(void);
+	/** Re-enter torque control after a runtime loop-mode switch while keeping
+	 *  the calibrated electrical angle and mechanical zero reference. */
+	void resume(void);
 	void stop(void);
 	void fastLoop(void);
 	void slowLoop(void);
 
 	// Torque / position API
 	void setTorquePercent(float percent);
+	/** Continuous velocity reference in deg/s (used by the position loop as a
+	 *  moving target, so compliance torque limits still apply). */
+	void setVelocityDegS(float degPerSec);
 	void setTorqueLimit(float percent);
 	void setComplianceTorque(float percent);
 	void setPositionDeg(float degrees);
@@ -161,6 +167,8 @@ class TorqueController
 	volatile float holdExitVelDegS = 10.0f;
 	volatile bool holdLatched = false;
 	volatile bool useManualKp = false;
+	volatile bool velocityMode = false;
+	volatile float targetVelDegS = 0.0f;
 	uint8_t responseLevel = 0;
 	float integralLimitPct = 15.0f;
 	volatile float maxVelDegS = 360.0f;

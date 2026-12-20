@@ -3,17 +3,23 @@
  *
  * Runs the encoder-based direct-current torque controller and exposes the
  * compliant-position profile over Modbus RTU: position target in registers
- * 8/9 (Operation Mode 0 = Absolute Angle / Compliant Position), direct torque
- * in registers 47/48 (Operation Mode 4), torque/compliance/yield-band/gain
- * configuration in registers 30..51 and telemetry in registers 52..69.
+ * 8/9 (Operation Mode 0 = Absolute Angle / Compliant Position; Loop Mode 2
+ * = Compliant), direct torque in registers 47/48 (Loop Mode 3 = Direct
+ * Torque, legacy Operation Mode 4 also accepted), torque/compliance/yield-band/
+ * gain configuration in registers 30..51 and telemetry in registers 52..69.
  *
  * Works with the uStepper WiFi Shield ESPHome integration
  * (uStepperS32WiFiShield/examples/ESPHome/ustepper.yaml) and any Modbus master.
  *
+ * This sketch boots in TORQUE mode (electrical-angle calibration), so the
+ * Modbus loop mode register (22) can switch at runtime between open loop,
+ * closed loop, compliant position and direct torque.
+ *
  * IMPORTANT: the motor must be free and stationary during reset so the
  * electrical-angle calibration at boot can complete. If calibration fails the
  * sketch keeps servicing Modbus so the fault is visible in the telemetry
- * (status register 66 bit0 = 0, calibration fault register 69 = reason).
+ * (status register 66 bit0 = 0, calibration fault register 69 = reason); in
+ * that case only loop modes 0/1 (open/closed) are available.
  *
  * Serial2 (D4/D5, PA2/PA3) is used for Modbus; USB CDC Serial is only used for
  * status messages and the touchless HID bootloader upload.
@@ -30,6 +36,8 @@
 #define MAX_TORQUE_PCT     40.0f   // compliant position counter-torque limit
 #define YIELD_BAND_DEG     2.0f
 #define RESPONSE_LEVEL     3       // 1 soft .. 5 stiff
+#define DEFAULT_SPEED_RPM  500.0f  // default max velocity / speed command
+#define DEFAULT_ACCEL_REVS2 100.0f // default max acceleration (rev/s^2)
 #define MODBUS_SLAVE_ID    1
 #define MODBUS_BAUD        500000  // must match the Modbus master (ESPHome: 500000)
 
@@ -53,8 +61,10 @@ void setup() {
         stepper.setTorqueYieldBand(YIELD_BAND_DEG);
         stepper.setResponse(RESPONSE_LEVEL);
         stepper.setHoldBandSpeed(5.0f, 10.0f);
-        stepper.setMaxVelocity(40.0f);      // fullsteps/s (torque mode -> 72 deg/s)
-        stepper.setMaxAcceleration(300.0f); // fullsteps/s^2
+        // API arguments are fullsteps/s and fullsteps/s^2; defaults 500 RPM / 100 rev/s^2.
+        stepper.setMaxVelocity(DEFAULT_SPEED_RPM * (float)FULL_STEPS_PER_REV / 60.0f);
+        stepper.setMaxAcceleration(DEFAULT_ACCEL_REVS2 * (float)FULL_STEPS_PER_REV);
+        stepper.setMaxDeceleration(DEFAULT_ACCEL_REVS2 * (float)FULL_STEPS_PER_REV);
         stepper.zeroPosition();
         stepper.setPosition(0.0f);          // compliant hold at 0 degrees
         Serial.println(F("Compliant position Modbus slave ready"));

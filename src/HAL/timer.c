@@ -90,6 +90,17 @@ void mainTimerSetFrequency(uint32_t hz)
 	__set_PRIMASK(primask);
 }
 
+void mainTimerSetDefaultFrequency(void)
+{
+	uint32_t arr = (uint32_t)((float)SystemCoreClock / MAINTIMERINTERRUPTFREQUENCY + 0.5f) - 1U;
+	uint32_t primask = __get_PRIMASK();
+	__disable_irq();
+	LL_TIM_SetAutoReload(TIM4, arr);
+	LL_TIM_GenerateEvent_UPDATE(TIM4);
+	LL_TIM_ClearFlag_UPDATE(TIM4);
+	__set_PRIMASK(primask);
+}
+
 /**
   * @brief This function handles TIM2 global interrupt.
   * ATTENTION: uncommented this IRQ handler in hardwarepackage, in "HardwareTimer.cpp"

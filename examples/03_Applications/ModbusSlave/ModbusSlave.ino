@@ -15,6 +15,10 @@
 
 #include <UstepperS32.h>
 
+#define FULL_STEPS_PER_REV 200
+#define DEFAULT_SPEED_RPM   500.0f  // default max velocity / speed command
+#define DEFAULT_ACCEL_REVS2 100.0f  // default max acceleration (rev/s^2)
+
 UstepperS32 stepper;
 
 void setup() {
@@ -22,6 +26,10 @@ void setup() {
 
     stepper.setup();
     stepper.checkOrientation(30.0);
+    // API arguments are fullsteps/s and fullsteps/s^2; defaults 500 RPM / 100 rev/s^2.
+    stepper.setMaxVelocity(DEFAULT_SPEED_RPM * (float)FULL_STEPS_PER_REV / 60.0f);
+    stepper.setMaxAcceleration(DEFAULT_ACCEL_REVS2 * (float)FULL_STEPS_PER_REV);
+    stepper.setMaxDeceleration(DEFAULT_ACCEL_REVS2 * (float)FULL_STEPS_PER_REV);
 
     // Enable Modbus with slave ID 1 and baud rate 500000.
     // The baud rate must match the Modbus master (ESPHome WiFi Shield: 500000).

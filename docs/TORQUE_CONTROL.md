@@ -180,13 +180,22 @@ See `docs/ModbusUtilitiesDocumentation.md` for the Modbus register map.
 and exposes the compliant-position profile over Modbus RTU at 500000 baud for the
 uStepper WiFi Shield ESPHome integration (`ustepper.yaml`):
 
-- Operation Mode 0 (default): target angle registers 8/9 are the compliant
-  position reference (`setPosition`).
-- Operation Mode 4: direct torque command registers 47/48 (`setTorque`).
-- Registers 30..48 configure compliance torque limit, global torque limit,
+- Loop Mode 2 (default, Compliant) + Operation Mode 0 (default, Absolute Angle):
+  target angle registers 8/9 are the compliant position reference (`setPosition`).
+- Loop Mode 3 (Direct Torque): direct torque command registers 47/48
+  (`setTorque`); Operation Mode 17 is ignored in this loop mode.
+- Loop Mode 1 (Closed loop) / 0 (Open loop): standard motion modes 0..3. The
+  sketch is TORQUE-calibrated at boot, so all four loop modes can be switched at
+  runtime from Modbus/ESPHome (the first switch to open/closed loop performs a
+  one-time ~1.8 degree out-and-back direction probe).
+- Operation Mode 1 (Speed): in compliant loop mode commands a velocity
+  reference through the position loop; in open/closed loop commands driver RPM.
+- Registers 30..51 configure compliance torque limit, global torque limit,
   yield band, response preset, manual position gains, quiet hold band, direct
   torque command, outputs enable and one-shot zero-position / clear-fault
   commands.
+- Default max velocity is 500 RPM and max acceleration 100 rev/s² (set in the
+  example; also the defaults shown in ESPHome).
 - Registers 52..69 report torque position, torque command, coil current,
   full-scale current, effective yield band, target error, velocity, status
   bits, faults and loop overruns.

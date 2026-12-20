@@ -31,16 +31,21 @@ class UstepperS32;
  *  6      Motor state: 0 = target position reached, 1 = not reached/moving
  *  7      Stall status: 1 = stalled (only meaningful when StallGuard enabled)
  *  8..9   Target angle / compliant position (float, degrees) - Operation Mode 0
- * 10..11  Target RPM command (float, RPM) - Operation Mode 1 (not in TORQUE)
- * 12..13  Steps to move (float, microsteps) - Operation Mode 2
+ * 10..11  Target RPM command (float, RPM) - Operation Mode 1 (default 500)
+ * 12..13  Steps to move (float, microsteps) - Operation Mode 2 (legacy)
  * 14..15  Relative angle move (float, degrees) - Operation Mode 3
  * 16      Brake mode (0 = freewheel, 1 = cool brake, 2 = hard brake)
- * 17      Operation mode (0 = moveToAngle / compliant position, 1 = setRPM,
- *         2 = moveSteps, 3 = moveAngle, 4 = direct torque command (TORQUE
- *         mode only); 0xFFFF = no motion command). Default 0.
+ * 17      Operation mode (0 = absolute angle / compliant position target,
+ *         1 = speed / setRPM, 2 = moveSteps (legacy), 3 = relative angle /
+ *         moveAngle, 4 = direct torque (legacy alias); 0xFFFF = no motion
+ *         command). Default 0.
  * 18..19  Max acceleration (float, revolutions/s^2)
  * 20..21  Max velocity (float, RPM)
- * 22      Loop mode (0 = open loop / NORMAL, 1 = closed loop / CLOSEDLOOP)
+ * 22      Loop mode (0 = open loop / NORMAL, 1 = closed loop / CLOSEDLOOP,
+ *         2 = compliant position (TORQUE), 3 = direct torque (TORQUE)).
+ *         Mirrors the active mode; switching 0/1 <-> 2/3 at runtime requires
+ *         a TORQUE-calibrated firmware (otherwise 2/3 are rejected and the
+ *         register reverts to 0/1).
  * 23      Reserved
  * 24      Running current (uint16, percent 0..100)
  * 25..29  Reserved
@@ -56,7 +61,8 @@ class UstepperS32;
  *         manual gains from the current values of all three registers
  * 43..44  Quiet hold band enter (float, degrees)
  * 45..46  Quiet hold band exit (float, degrees)
- * 47..48  Direct torque command (float, -100..100 %) - Operation Mode 4
+ * 47..48  Direct torque command (float, -100..100 %) - Loop Mode 3
+ *         (Operation Mode 4 is accepted as a legacy alias)
  * 49      Command: zero position (write 1, auto-clears to 0)
  * 50      Torque outputs enable (0 = freewheel/high-Z, 1 = enabled); mirrored
  * 51      Command: clear torque fault (write 1, auto-clears to 0)
@@ -77,9 +83,10 @@ class UstepperS32;
  *         2 sign test, 3 minimum move, 4 asymmetry)
  *
  * Settings are applied only when their value changes. In DROPIN mode motion
- * commands and loop mode are ignored. In TORQUE mode brake/current/loop-mode
- * writes are ignored (owned by the torque controller) and Operation Mode 1
- * (setRPM) is rejected.
+ * commands and loop mode are ignored. In open/closed loop modes motion modes
+ * 0..3 apply; in compliant mode 0..3 apply (speed is a compliant velocity
+ * reference); in direct torque mode registers 47/48 command torque and motion
+ * mode 17 is ignored. Brake/current writes are ignored while in torque mode.
  */
 class ModbusUtils {
 public:
@@ -114,10 +121,13 @@ private:
     static uint32_t lastCommandTime; ///< Timestamp of last command for timeout
     static uint16_t lastCommandSeq[4]; ///< Track command sequence per mode
     static bool initialized;
+    static float lastAbsTarget;        ///< Last absolute-angle target applied (NORMAL/CLOSEDLOOP)
+    static bool absTargetValid;        ///< True once lastAbsTarget has been applied
 
     // Shadow copies of config registers (applied only on change)
     static uint16_t shadowBrakeMode;
     static uint16_t shadowLoopMode;
+    static uint8_t loopModeRequested; ///< Last loop mode requested by the master (0..3)
     static uint16_t shadowRunCurrent;
     static float shadowMaxAccel;
     static float shadowMaxVelocity;

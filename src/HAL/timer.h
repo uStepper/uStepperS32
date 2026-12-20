@@ -20,6 +20,7 @@
 	uint8_t mainTimerIsRunning(void);
 	void mainTimerSetRunning(uint8_t running);
 	void mainTimerSetFrequency(uint32_t hz);
+	void mainTimerSetDefaultFrequency(void);
 
 #ifdef __cplusplus
 	}

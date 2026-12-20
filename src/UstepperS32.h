@@ -37,6 +37,12 @@ class UstepperS32;
 #define TORQUE 3	   /**< Value defining encoder-based torque/servo control mode*/
 #define PID CLOSEDLOOP /**< Value defining PID mode for normal library functions. only here for backwards compatibility*/
 
+// Unified loop modes exposed through Modbus register 22 / ESPHome
+#define LOOP_OPEN 0          /**< Open-loop standard step/direction control (NORMAL) */
+#define LOOP_CLOSED 1        /**< Legacy closed-loop PID control (CLOSEDLOOP) */
+#define LOOP_COMPLIANT 2     /**< Torque-mode closed-loop compliant position control */
+#define LOOP_DIRECT_TORQUE 3 /**< Torque-mode direct torque control */
+
 #define ACCELERATIONCONVERSION 0.0220 //1.0 / (DRIVERCLOCKFREQ*DRIVERCLOCKFREQ / (512*256) / 16777216) /**< page 74 datasheet*/
 #define VELOCITYCONVERSION 1.677 //1.0 / (DRIVERCLOCKFREQ/2/8388608)   /**< page 74 datasheet*/
 
@@ -116,6 +122,26 @@ class UstepperS32
 			   uint8_t invert = 0,
 			   uint8_t runCurrent = 50,
 			   uint8_t holdCurrent = 30);
+
+	/**
+	 * @brief      Get the active loop mode (LOOP_OPEN, LOOP_CLOSED,
+	 *             LOOP_COMPLIANT or LOOP_DIRECT_TORQUE).
+	 */
+	uint8_t getLoopMode(void) const { return loopMode; }
+
+	/**
+	 * @brief      Switch the control loop at runtime.
+	 *
+	 *             Open/closed loop are always available (except in DROPIN).
+	 *             Compliant and direct torque require a sketch that booted in
+	 *             TORQUE mode so the electrical angle is calibrated
+	 *             (torqueReady == true); otherwise the call returns false.
+	 *
+	 * @param[in]  newLoopMode  LOOP_OPEN, LOOP_CLOSED, LOOP_COMPLIANT or
+	 *                          LOOP_DIRECT_TORQUE
+	 * @return     true if the loop mode was applied
+	 */
+	bool setLoopMode(uint8_t newLoopMode);
 
 	/**
 	 * @brief      Set the velocity in rpm
@@ -562,6 +588,7 @@ class UstepperS32
 	EncoderCalibration encoderCalibration;
 	bool torqueReady = false;
 	uint8_t torqueFault = 0;
+	volatile uint8_t loopMode = LOOP_OPEN;
 
 	float rpmToVelocity;
 	float angleToStep;
@@ -598,6 +625,14 @@ class UstepperS32
 
 	/** Flag to keep track of shaft direction setting */
 	volatile bool shaftDir = 0;
+	/** True once shaft direction was calibrated to the unified torque/Modbus
+	 *  convention (positive steps increase raw angle / torque position). */
+	bool shaftDirUnified = false;
+	/** Closed-loop callback flips the encoder angle sign when the unified
+	 *  direction convention (encoder angle-moved decreases for positive steps) is used. */
+	volatile bool closedLoopMeasuredInvert = false;
+	/** One-time tiny-move calibration of the unified shaft direction. */
+	void calibrateUnifiedDirection(void);
 	friend uint8_t getUstepperMode();
 	friend void dropInHandler();
 };

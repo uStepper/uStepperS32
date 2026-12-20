@@ -124,9 +124,16 @@ The documentation for this library can be found at the following URL: https://us
 ## Change Log
 Version 1.5.0 (review branch):
 	- Modbus: restored legacy default mode 0, acceleration register unit = rev/s^2,
-	  added compliant-position/torque profile (registers 30..69, Operation Mode 4),
+	  added compliant-position/torque profile (registers 30..69),
 	  new ModbusSlaveCompliantPosition example; examples and the uStepper WiFi Shield
 	  ESPHome integration use 500000 baud
+	- Unified Loop Mode (register 22): 0 open loop, 1 closed loop, 2 compliant
+	  position, 3 direct torque, with runtime switching on TORQUE-calibrated firmware;
+	  Operation Mode (17) selects Speed, Absolute Angle or Relative Angle (legacy
+	  Relative Steps and Direct Torque alias still accepted on the register map)
+	- Compliant velocity mode (Operation Mode 1) and fixed one-shot absolute-angle
+	  moves/direction consistency in open/closed loop; default max velocity
+	  500 RPM and max acceleration 100 rev/s^2 in the Modbus examples
 	- TMC5130 SPI access now masks only the TIM4 priority with BASEPRI, so the
 	  500 kbaud Modbus UART is not starved by the 5 kHz torque loop (fixes
 	  intermittent missed Modbus frames in TORQUE mode)

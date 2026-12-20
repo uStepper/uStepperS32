@@ -42,6 +42,8 @@ void TorqueController::init(UstepperS32 *p)
 	holdLatched = false;
 	useManualKp = false;
 	responseLevel = 0;
+	velocityMode = false;
+	targetVelDegS = 0.0f;
 	positionMode = false;
 	torqueSetPct = 0.0f;
 	torqueCmdPct = 0.0f;
@@ -126,6 +128,8 @@ void TorqueController::start(void)
 	refVelDegS = 0.0f;
 	immediateRef = false;
 	positionMode = false;
+	velocityMode = false;
+	targetVelDegS = 0.0f;
 	torqueSetPct = 0.0f;
 	torqueCmdPct = 0.0f;
 	actTorquePct = 0.0f;
@@ -143,6 +147,53 @@ void TorqueController::start(void)
 	lastEntryCycle = 0;
 	lastCurA = 0;
 	lastCurB = 0;
+	parent->driver.setDirectCurrents(0, 0);
+	parent->driver.enableDriver(true);
+	outputsEnabled = true;
+	currentDirty = true;
+	running = true;
+}
+
+void TorqueController::resume(void)
+{
+	if (parent == nullptr)
+		return;
+	// Called after the driver was returned to step/direction mode. Restore
+	// direct-current mode and keep the mechanical zero reference by integrating
+	// the encoder delta since torque control was left.
+	parent->driver.configureDirect(irunMaxForRated);
+	parent->encoder.sample();
+	uint16_t raw = parent->encoder.getAbsoluteAngleRaw();
+	int32_t delta = wrapDelta15((int32_t)raw - (int32_t)lastRawAbs);
+	mechCounts += delta;
+	lastRawAbs = raw;
+	slowCounter = 0;
+	float pos = getPositionDeg();
+	refAngleDeg = pos;
+	targetAngleDeg = pos;
+	refVelDegS = 0.0f;
+	immediateRef = false;
+	positionMode = false;
+	velocityMode = false;
+	targetVelDegS = 0.0f;
+	torqueSetPct = 0.0f;
+	torqueCmdPct = 0.0f;
+	actTorquePct = 0.0f;
+	compTorquePct = 0.0f;
+	integralPct = 0.0f;
+	holdLatched = false;
+	compSaturated = false;
+	currentSaturated = false;
+	otpwActive = false;
+	encoderFailures = 0;
+	runawayTicks = 0;
+	drvCheckDiv = 0;
+	lastEntryCycle = 0;
+	lastCurA = 0;
+	lastCurB = 0;
+	posVelDegS = 0.0f;
+	posHatInit = 0;
+	fault &= ~(1 | 2 | 8);
 	parent->driver.setDirectCurrents(0, 0);
 	parent->driver.enableDriver(true);
 	outputsEnabled = true;
@@ -173,6 +224,8 @@ void TorqueController::stop(void)
 	outputsEnabled = false;
 	torqueSetPct = 0.0f;
 	positionMode = false;
+	velocityMode = false;
+	targetVelDegS = 0.0f;
 	immediateRef = false;
 	lastEntryCycle = 0;
 	applyZeroCurrentsAndDisable();
@@ -182,6 +235,8 @@ void TorqueController::freewheel(void)
 {
 	outputsEnabled = false;
 	positionMode = false;
+	velocityMode = false;
+	targetVelDegS = 0.0f;
 	immediateRef = false;
 	torqueSetPct = 0.0f;
 	applyZeroCurrentsAndDisable();
@@ -209,6 +264,8 @@ void TorqueController::enableOutputs(void)
 	encoderFailures = 0;
 	runawayTicks = 0;
 	holdLatched = false;
+	velocityMode = false;
+	targetVelDegS = 0.0f;
 }
 
 void TorqueController::tripOutputs(uint8_t bit)
@@ -221,6 +278,8 @@ void TorqueController::tripOutputs(uint8_t bit)
 	// after enableOutputs().
 	torqueSetPct = 0.0f;
 	positionMode = false;
+	velocityMode = false;
+	targetVelDegS = 0.0f;
 	immediateRef = false;
 	integralPct = 0.0f;
 	holdLatched = false;
@@ -417,6 +476,25 @@ void TorqueController::slowLoop(void)
 	{
 		if (!immediateRef)
 		{
+			if (velocityMode)
+			{
+				float desiredVel = targetVelDegS;
+				if (desiredVel > maxVelDegS)
+					desiredVel = maxVelDegS;
+				else if (desiredVel < -maxVelDegS)
+					desiredVel = -maxVelDegS;
+				float dv = desiredVel - refVelDegS;
+				float maxdv = maxAccDegS2 * dt;
+				if (dv > maxdv)
+					dv = maxdv;
+				else if (dv < -maxdv)
+					dv = -maxdv;
+				refVelDegS += dv;
+				refAngleDeg += refVelDegS * dt;
+				targetAngleDeg = refAngleDeg;
+			}
+			else
+			{
 			// Velocity/acceleration-limited reference trajectory.
 			float perr = targetAngleDeg - refAngleDeg;
 			float desiredVel = perr * 20.0f;
@@ -440,6 +518,7 @@ void TorqueController::slowLoop(void)
 				refVelDegS = 0.0f;
 			}
 			refAngleDeg = newRef;
+			}
 		}
 		else
 		{
@@ -492,9 +571,11 @@ void TorqueController::slowLoop(void)
 			// Quiet hold: when the shaft is inside the hold band with only
 			// little velocity, remove drive and integrator entirely until the
 			// error leaves the exit band. This prevents standstill dither and
-			// wind-up vibration around the reference.
+			// wind-up vibration around the reference. Skip while a non-zero
+			// velocity reference is active.
 			float absVel = fabsf(posVelDegS);
-			if (!holdLatched && ae <= holdEnterDeg && absVel < holdEnterVelDegS)
+			bool velocityMoving = velocityMode && targetVelDegS != 0.0f;
+			if (!velocityMoving && !holdLatched && ae <= holdEnterDeg && absVel < holdEnterVelDegS)
 			{
 				holdLatched = true;
 				integralPct = 0.0f;
@@ -870,8 +951,33 @@ void TorqueController::setTorquePercent(float percent)
 	else if (percent < -100.0f)
 		percent = -100.0f;
 	positionMode = false;
+	velocityMode = false;
+	targetVelDegS = 0.0f;
 	immediateRef = false;
 	torqueSetPct = percent;
+}
+
+void TorqueController::setVelocityDegS(float degPerSec)
+{
+	if (!isfinite(degPerSec))
+		degPerSec = 0.0f;
+	if (degPerSec > maxVelDegS)
+		degPerSec = maxVelDegS;
+	else if (degPerSec < -maxVelDegS)
+		degPerSec = -maxVelDegS;
+	if (!positionMode || !velocityMode)
+	{
+		positionMode = true;
+		velocityMode = true;
+		immediateRef = false;
+		float pos = getPositionDeg();
+		refAngleDeg = pos;
+		targetAngleDeg = pos;
+		refVelDegS = 0.0f;
+		integralPct = 0.0f;
+		holdLatched = false;
+	}
+	targetVelDegS = degPerSec;
 }
 
 void TorqueController::setTorqueLimit(float percent)
@@ -898,9 +1004,11 @@ void TorqueController::setComplianceTorque(float percent)
 
 void TorqueController::setPositionDeg(float degrees)
 {
-	if (!positionMode)
+	if (!positionMode || velocityMode)
 	{
 		positionMode = true;
+		velocityMode = false;
+		targetVelDegS = 0.0f;
 		refAngleDeg = getPositionDeg();
 		refVelDegS = 0.0f;
 		integralPct = 0.0f;
@@ -912,9 +1020,12 @@ void TorqueController::setPositionDeg(float degrees)
 
 void TorqueController::setPositionImmediate(float degrees)
 {
-	if (!positionMode)
+	if (!positionMode || velocityMode)
 	{
 		positionMode = true;
+		velocityMode = false;
+		targetVelDegS = 0.0f;
+		refAngleDeg = getPositionDeg();
 		refVelDegS = 0.0f;
 		integralPct = 0.0f;
 	}
@@ -1010,6 +1121,8 @@ void TorqueController::zeroPosition(void)
 	targetAngleDeg = 0.0f;
 	refAngleDeg = 0.0f;
 	refVelDegS = 0.0f;
+	velocityMode = false;
+	targetVelDegS = 0.0f;
 	immediateRef = false;
 	integralPct = 0.0f;
 	posVelDegS = 0.0f;
