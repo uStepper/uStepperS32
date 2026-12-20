@@ -1,0 +1,71 @@
+/**
+ * uStepper S32 - Modbus RTU slave with compliant position (TORQUE mode)
+ *
+ * Runs the encoder-based direct-current torque controller and exposes the
+ * compliant-position profile over Modbus RTU: position target in registers
+ * 8/9 (Operation Mode 0 = Absolute Angle / Compliant Position), direct torque
+ * in registers 45/46 (Operation Mode 4), torque/compliance/yield-band/gain
+ * configuration in registers 30..48 and telemetry in registers 52..68.
+ *
+ * Works with the uStepper WiFi Shield ESPHome integration
+ * (uStepperS32WiFiShield/examples/ESPHome/ustepper.yaml) and any Modbus master.
+ *
+ * IMPORTANT: the motor must be free and stationary during reset so the
+ * electrical-angle calibration at boot can complete. If calibration fails the
+ * sketch keeps servicing Modbus so the fault is visible in the telemetry
+ * (status register 66 bit0 = 0, calibration fault register 69 = reason).
+ *
+ * Serial2 (D4/D5, PA2/PA3) is used for Modbus; USB CDC Serial is only used for
+ * status messages and the touchless HID bootloader upload.
+ *
+ * Documentation:
+ *   docs/ModbusUtilitiesDocumentation.md, docs/TORQUE_CONTROL.md
+ */
+
+#include <UstepperS32.h>
+
+#define FULL_STEPS_PER_REV 200
+#define RATED_TORQUE_NM    0.42f
+#define RATED_CURRENT_A    1.7f
+#define MAX_TORQUE_PCT     40.0f   // compliant position counter-torque limit
+#define YIELD_BAND_DEG     2.0f
+#define RESPONSE_LEVEL     3       // 1 soft .. 5 stiff
+#define MODBUS_SLAVE_ID    1
+#define MODBUS_BAUD        9600    // must match the Modbus master (ESPHome: 9600)
+
+UstepperS32 stepper;
+
+void setup() {
+    Serial.begin(115200); // USB CDC, needed for automatic HID upload
+    uint32_t t0 = millis();
+    while (!Serial && (millis() - t0) < 2000) {
+        delay(1);
+    }
+
+    stepper.setup(TORQUE, FULL_STEPS_PER_REV);
+    if (!stepper.isTorqueReady()) {
+        Serial.print(F("TORQUE calibration failed, reason="));
+        Serial.println(stepper.getElectricalCalibrationFault());
+    } else {
+        stepper.setMotorParameters(RATED_TORQUE_NM, RATED_CURRENT_A, FULL_STEPS_PER_REV);
+        stepper.setTorqueLimit(100.0f);
+        stepper.setComplianceTorque(MAX_TORQUE_PCT);
+        stepper.setTorqueYieldBand(YIELD_BAND_DEG);
+        stepper.setResponse(RESPONSE_LEVEL);
+        stepper.setHoldBandSpeed(5.0f, 10.0f);
+        stepper.setMaxVelocity(40.0f);      // fullsteps/s (torque mode -> 72 deg/s)
+        stepper.setMaxAcceleration(300.0f); // fullsteps/s^2
+        stepper.zeroPosition();
+        stepper.setPosition(0.0f);          // compliant hold at 0 degrees
+        Serial.println(F("Compliant position Modbus slave ready"));
+    }
+
+    // Enable Modbus with slave ID 1 and baud rate 9600.
+    // The baud rate must match the Modbus master (ESPHome WiFi Shield: 9600).
+    stepper.modbus.modbusEnable(&stepper, MODBUS_SLAVE_ID, MODBUS_BAUD);
+}
+
+void loop() {
+    // Handle all Modbus-related tasks
+    stepper.modbus.handleModbus(&stepper);
+}

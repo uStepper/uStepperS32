@@ -123,6 +123,10 @@ The documentation for this library can be found at the following URL: https://us
 
 ## Change Log
 Version 1.5.0 (review branch):
+	- Modbus: restored legacy default mode 0, acceleration register unit = rev/s^2,
+	  added compliant-position/torque profile (registers 30..69, Operation Mode 4),
+	  new ModbusSlaveCompliantPosition example; examples use 9600 baud to match the
+	  uStepper WiFi Shield ESPHome integration
 	- Fixed TIM4 base rate (was 219.8 Hz instead of the configured 1541.85 Hz)
 	- Fixed torque current scaling using board sense resistor / AIN reference values
 	  (1.48 A full scale instead of the assumed 2.5 A) and added saturation telemetry

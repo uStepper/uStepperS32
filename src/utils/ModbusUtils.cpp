@@ -20,21 +20,27 @@ uint16_t ModbusUtils::shadowLoopMode = 0;
 uint16_t ModbusUtils::shadowRunCurrent = 0;
 float ModbusUtils::shadowMaxAccel = 0.0f;
 float ModbusUtils::shadowMaxVelocity = 0.0f;
+float ModbusUtils::shadowCompliance = 0.0f;
+float ModbusUtils::shadowTorqueLimit = 0.0f;
+float ModbusUtils::shadowYieldBand = 0.0f;
+uint16_t ModbusUtils::shadowResponse = 0;
+float ModbusUtils::shadowKp = 0.0f;
+float ModbusUtils::shadowKd = 0.0f;
+float ModbusUtils::shadowKi = 0.0f;
+float ModbusUtils::shadowHoldEnter = 0.0f;
+float ModbusUtils::shadowHoldExit = 0.0f;
+uint16_t ModbusUtils::shadowOutputs = 0;
+uint16_t ModbusUtils::shadowZeroCmd = 0;
+uint16_t ModbusUtils::shadowClearFaultCmd = 0;
 uint32_t ModbusUtils::lastTelemetryMs = 0;
 
-// Register pairs corresponding to each operation mode (high word, low word).
+// Register pairs for the command modes (high word address, low word address).
 // 32-bit floats are stored little-endian word order: low word at the even address.
-const uint8_t ModbusUtils::regPairs[10][2] = {
-    {9, 8},   // moveToAngle: target angle (float)
+const uint8_t ModbusUtils::regPairs[4][2] = {
+    {9, 8},   // moveToAngle / compliant position: target angle (float)
     {11, 10}, // setRPM: target RPM (float)
     {13, 12}, // moveSteps: number of steps (float)
-    {15, 14}, // moveAngle: relative angle (float)
-    {19, 18}, // maxAcceleration (float, RPM/s)
-    {21, 20}, // maxVelocity (float, RPM)
-    {0, 0},   // reserved
-    {0, 0},   // reserved
-    {0, 0},   // reserved
-    {0, 0}    // reserved
+    {15, 14}  // moveAngle: relative angle (float)
 };
 
 // Initialize Modbus communication
@@ -49,14 +55,32 @@ void ModbusUtils::modbusEnable(UstepperS32 *stepper, uint8_t id, uint32_t baud, 
     mb.setBaudrate(baud);
     mb.slave(id);          // Set the Modbus slave ID
 
-    // Add holding registers (0..28)
-    for (uint8_t i = 0; i < 29; i++) {
+    // Add holding registers (0..MODBUS_REG_COUNT-1)
+    for (uint16_t i = 0; i < MODBUS_REG_COUNT; i++) {
         mb.addHreg(i, 0);
     }
-    // Default operation mode: no motion command until the master writes one.
-    mb.Hreg(17, 0xFFFF);
+    // Default operation mode: 0 = Absolute angle / compliant position target
+    // (legacy behaviour, also what the ESPHome integration expects).
+    mb.Hreg(17, 0);
 
     baseMode = (stepper != nullptr) ? stepper->mode : (uint8_t)NORMAL;
+    bool torqueMode = (stepper != nullptr) && stepper->torqueReady && (stepper->mode == TORQUE);
+
+    // Initialise the compliant-position profile registers from the controller
+    // state so that reading them shows the current configuration.
+    if (torqueMode) {
+        writeFloatAt(30, stepper->torque.getComplianceTorquePct());
+        writeFloatAt(32, stepper->torque.getTorqueLimitPct());
+        writeFloatAt(34, stepper->torque.getYieldBandDeg());
+        writeFloatAt(43, stepper->torque.getHoldBandEnterDeg());
+        writeFloatAt(45, stepper->torque.getHoldBandExitDeg());
+        mb.Hreg(50, stepper->torque.isOutputsEnabled() ? 1 : 0);
+    } else {
+        mb.Hreg(50, 0);
+    }
+    mb.Hreg(49, 0); // zero-position command (auto-clears)
+    mb.Hreg(51, 0); // clear-fault command (auto-clears)
+
     commandState = CMD_STATE_IDLE;
     previousMode = 0xFF;
     for (uint8_t i = 0; i < 4; i++) {
@@ -67,8 +91,29 @@ void ModbusUtils::modbusEnable(UstepperS32 *stepper, uint8_t id, uint32_t baud, 
     shadowBrakeMode = mb.Hreg(16);
     shadowLoopMode = mb.Hreg(22);
     shadowRunCurrent = mb.Hreg(24);
-    shadowMaxAccel = registersToFloat(4);
-    shadowMaxVelocity = registersToFloat(5);
+    shadowMaxAccel = readFloatAt(18);
+    shadowMaxVelocity = readFloatAt(20);
+    shadowCompliance = readFloatAt(30);
+    shadowTorqueLimit = readFloatAt(32);
+    shadowYieldBand = readFloatAt(34);
+    shadowResponse = mb.Hreg(36);
+    shadowKp = readFloatAt(37);
+    shadowKd = readFloatAt(39);
+    shadowKi = readFloatAt(41);
+    shadowHoldEnter = readFloatAt(43);
+    shadowHoldExit = readFloatAt(45);
+    shadowOutputs = mb.Hreg(50);
+    shadowZeroCmd = 0;
+    shadowClearFaultCmd = 0;
+
+    // Mirror the actual loop mode state.
+    uint16_t loopMirror = (stepper != nullptr && stepper->mode == CLOSEDLOOP) ? 1 : 0;
+    if (torqueMode) {
+        loopMirror = 1;
+    }
+    mb.Hreg(22, loopMirror);
+    shadowLoopMode = loopMirror;
+
     lastTelemetryMs = 0;
     initialized = true;
 }
@@ -82,33 +127,57 @@ void ModbusUtils::handleModbus(UstepperS32 *stepper) {
     // Process Modbus tasks once per call.
     mb.task();
 
-    // Cheap telemetry (no SPI): encoder angle and encoder RPM.
-    float angle = stepper->encoder.getAngleMoved();
-    floatToRegisters(angle, regs);
-    mb.Hreg(0, regs[0]); // Low part of the angle
-    mb.Hreg(1, regs[1]); // High part of the angle
-
-    float encoderSpeed = stepper->encoder.getRPM();
-    floatToRegisters(encoderSpeed, regs);
-    mb.Hreg(4, regs[0]); // Low part of the encoder RPM
-    mb.Hreg(5, regs[1]); // High part of the encoder RPM
-
-    // SPI-backed telemetry (driver RPM, motor state, stall state): refresh at 50 Hz
-    uint32_t nowMs = millis();
-    if (lastTelemetryMs == 0 || (uint32_t)(nowMs - lastTelemetryMs) >= 20) {
-        lastTelemetryMs = nowMs;
-        float speed = stepper->getDriverRPM();
-        floatToRegisters(speed, regs);
-        mb.Hreg(2, regs[0]); // Low part of the RPM
-        mb.Hreg(3, regs[1]); // High part of the RPM
-
-        mb.Hreg(6, stepper->getMotorState() ? 1 : 0); // 0 = target reached, 1 = moving/not reached
-        mb.Hreg(7, stepper->isStalled() ? 1 : 0);     // 1 = stalled
-    }
-
     const bool torqueMode = (stepper->mode == TORQUE) && stepper->torqueReady;
     const bool dropinMode = (baseMode == DROPIN) || (stepper->mode == DROPIN);
     const bool closedLoopAllowed = (baseMode == NORMAL || baseMode == CLOSEDLOOP) && !torqueMode && !dropinMode;
+
+    // Cheap telemetry (no SPI): encoder angle and encoder RPM.
+    writeFloatAt(0, stepper->encoder.getAngleMoved());
+    writeFloatAt(4, stepper->encoder.getRPM());
+
+    // SPI-backed / torque telemetry: refresh at 50 Hz
+    uint32_t nowMs = millis();
+    if (lastTelemetryMs == 0 || (uint32_t)(nowMs - lastTelemetryMs) >= 20) {
+        lastTelemetryMs = nowMs;
+
+        writeFloatAt(2, stepper->getDriverRPM());
+        mb.Hreg(6, stepper->getMotorState() ? 1 : 0); // 0 = target reached, 1 = moving/not reached
+        mb.Hreg(7, stepper->isStalled() ? 1 : 0);     // 1 = stalled
+
+        if (stepper->torqueReady) {
+            writeFloatAt(52, stepper->getPositionDeg());
+            writeFloatAt(54, stepper->getTorque());
+            writeFloatAt(56, stepper->getCurrentA());
+            writeFloatAt(58, stepper->getFullScaleCurrentA());
+            writeFloatAt(60, stepper->getEffectiveYieldBandDeg());
+            writeFloatAt(62, stepper->torque.getTargetErrorDeg());
+            writeFloatAt(64, stepper->torque.getVelocityDegPerSec());
+            uint16_t status = 0;
+            if (stepper->isTorqueReady()) status |= 0x0001;
+            if (stepper->torque.isOutputsEnabled()) status |= 0x0002;
+            if (stepper->torque.isPositionMode()) status |= 0x0004;
+            if (stepper->isCurrentSaturated()) status |= 0x0008;
+            if (stepper->isOvertempWarning()) status |= 0x0010;
+            status |= ((uint16_t)stepper->getTorqueFault() << 8);
+            mb.Hreg(66, status);
+            mb.Hreg(67, (uint16_t)stepper->getTorqueFault());
+            uint32_t ovr = stepper->getLoopOverrunCount();
+            mb.Hreg(68, (ovr > 0xFFFFUL) ? 0xFFFFu : (uint16_t)ovr);
+            mb.Hreg(69, (uint16_t)stepper->getElectricalCalibrationFault());
+        } else {
+            writeFloatAt(52, 0.0f);
+            writeFloatAt(54, 0.0f);
+            writeFloatAt(56, 0.0f);
+            writeFloatAt(58, 0.0f);
+            writeFloatAt(60, 0.0f);
+            writeFloatAt(62, 0.0f);
+            writeFloatAt(64, 0.0f);
+            mb.Hreg(66, 0);
+            mb.Hreg(67, (uint16_t)stepper->getTorqueFault());
+            mb.Hreg(68, 0);
+            mb.Hreg(69, (uint16_t)stepper->getElectricalCalibrationFault());
+        }
+    }
 
     // Brake mode register (16): apply only on change and only in non-torque modes.
     uint16_t brakeMode = mb.Hreg(16);
@@ -128,22 +197,23 @@ void ModbusUtils::handleModbus(UstepperS32 *stepper) {
         }
     }
 
-    // Max acceleration (registers 18/19): float, RPM/s -> fullsteps/s^2.
-    float maxAccel = registersToFloat(4);
+    // Max acceleration (registers 18/19): float, revolutions/s^2
+    // -> fullsteps/s^2 (the pre-existing Modbus/ESPHome contract).
+    float maxAccel = readFloatAt(18);
     if (isValidFloat(maxAccel) && maxAccel > 0.0f) {
         if (maxAccel > 1.0e6f) {
             maxAccel = 1.0e6f;
         }
         if (maxAccel != shadowMaxAccel) {
             shadowMaxAccel = maxAccel;
-            float stepsAcc = maxAccel * (float)stepper->fullSteps / 60.0f;
+            float stepsAcc = maxAccel * (float)stepper->fullSteps;
             stepper->setMaxAcceleration(stepsAcc);
             stepper->setMaxDeceleration(stepsAcc);
         }
     }
 
     // Max velocity (registers 20/21): float, RPM -> fullsteps/s.
-    float maxSpeed = registersToFloat(5);
+    float maxSpeed = readFloatAt(20);
     if (isValidFloat(maxSpeed) && maxSpeed > 0.0f) {
         if (maxSpeed > 1.0e6f) {
             maxSpeed = 1.0e6f;
@@ -168,26 +238,128 @@ void ModbusUtils::handleModbus(UstepperS32 *stepper) {
         }
     }
     // Mirror the actual loop state back to the register.
-    uint16_t loopMirror = (stepper->mode == CLOSEDLOOP) ? 1 : 0;
-    if (baseMode == TORQUE) {
-        loopMirror = 1;
+    {
+        uint16_t loopMirror = (stepper->mode == CLOSEDLOOP) ? 1 : 0;
+        if (baseMode == TORQUE) {
+            loopMirror = 1;
+        }
+        if (mb.Hreg(22) != loopMirror) {
+            mb.Hreg(22, loopMirror);
+        }
+        shadowLoopMode = loopMirror;
     }
-    if (mb.Hreg(22) != loopMirror) {
-        mb.Hreg(22, loopMirror);
-    }
-    shadowLoopMode = loopMirror;
 
-    // Operation mode register (17): 0..3 valid, 0xFFFF / >3 = no motion command.
+    // --- Compliant position / torque profile (TORQUE mode only) ---
+    float compliance = readFloatAt(30);
+    if (isValidFloat(compliance) && compliance != shadowCompliance) {
+        shadowCompliance = compliance;
+        if (torqueMode) {
+            stepper->setComplianceTorque(compliance);
+        }
+    }
+    float torqueLimit = readFloatAt(32);
+    if (isValidFloat(torqueLimit) && torqueLimit != shadowTorqueLimit) {
+        shadowTorqueLimit = torqueLimit;
+        if (torqueMode) {
+            stepper->setTorqueLimit(torqueLimit);
+        }
+    }
+    float yieldBand = readFloatAt(34);
+    if (isValidFloat(yieldBand) && yieldBand > 0.0f && yieldBand != shadowYieldBand) {
+        shadowYieldBand = yieldBand;
+        if (torqueMode) {
+            stepper->setTorqueYieldBand(yieldBand);
+        }
+    }
+    uint16_t response = mb.Hreg(36);
+    if (response != shadowResponse) {
+        shadowResponse = response;
+        if (torqueMode && response >= 1 && response <= 5) {
+            stepper->setResponse((uint8_t)response);
+        }
+    }
+    float kp = readFloatAt(37);
+    float kd = readFloatAt(39);
+    float ki = readFloatAt(41);
+    if (isValidFloat(kp) && isValidFloat(kd) && isValidFloat(ki) &&
+        (kp != shadowKp || kd != shadowKd || ki != shadowKi)) {
+        shadowKp = kp;
+        shadowKd = kd;
+        shadowKi = ki;
+        if (torqueMode) {
+            stepper->setPositionGains(kp, kd, ki);
+        }
+    }
+    float holdEnter = readFloatAt(43);
+    float holdExit = readFloatAt(45);
+    if (isValidFloat(holdEnter) && isValidFloat(holdExit) &&
+        (holdEnter != shadowHoldEnter || holdExit != shadowHoldExit)) {
+        shadowHoldEnter = holdEnter;
+        shadowHoldExit = holdExit;
+        if (torqueMode && holdEnter > 0.0f) {
+            stepper->setHoldBand(holdEnter, holdExit);
+        }
+    }
+
+    // One-shot command registers (write 1, auto-clear to 0).
+    uint16_t zeroCmd = mb.Hreg(49);
+    if (zeroCmd != shadowZeroCmd) {
+        shadowZeroCmd = zeroCmd;
+        if (zeroCmd == 1 && torqueMode) {
+            stepper->zeroPosition();
+            // Keep an active compliant-position target consistent with the new zero.
+            writeFloatAt(8, 0.0f);
+        }
+        mb.Hreg(49, 0);
+        shadowZeroCmd = 0;
+    }
+    uint16_t clearFaultCmd = mb.Hreg(51);
+    if (clearFaultCmd != shadowClearFaultCmd) {
+        shadowClearFaultCmd = clearFaultCmd;
+        if (clearFaultCmd == 1 && torqueMode) {
+            stepper->torque.clearFault();
+        }
+        mb.Hreg(51, 0);
+        shadowClearFaultCmd = 0;
+    }
+
+    // Torque outputs enable register (50): 1 = outputs enabled, 0 = freewheel.
+    uint16_t outputsCmd = mb.Hreg(50);
+    if (outputsCmd != shadowOutputs) {
+        if (torqueMode) {
+            if (outputsCmd == 1) {
+                stepper->enableTorqueOutputs();
+            } else if (outputsCmd == 0) {
+                stepper->freewheelTorque();
+            }
+        }
+    }
+    // Mirror the actual output state (also reflects trips/freewheel).
+    {
+        uint16_t outActual = (torqueMode && stepper->torque.isOutputsEnabled()) ? 1 : 0;
+        if (mb.Hreg(50) != outActual) {
+            mb.Hreg(50, outActual);
+        }
+        shadowOutputs = outActual;
+    }
+
+    // Operation mode register (17): 0..4 valid, 0xFFFF / >4 = no motion command.
     uint16_t modeReg = mb.Hreg(17);
-    if (modeReg > 3) {
+    if (modeReg > 4) {
         previousMode = 0xFF;
         commandState = CMD_STATE_IDLE;
         return;
     }
     uint8_t mode = (uint8_t)modeReg;
 
-    // setRPM is not supported in TORQUE mode (the driver is in direct-current mode).
+    // Mode 1 (setRPM) is not supported in TORQUE mode (driver is in direct-current mode).
     if (torqueMode && mode == 1) {
+        previousMode = mode;
+        commandState = CMD_STATE_IDLE;
+        return;
+    }
+    // Mode 4 (direct torque) is only valid in TORQUE mode.
+    if (!torqueMode && mode == 4) {
         previousMode = mode;
         commandState = CMD_STATE_IDLE;
         return;
@@ -195,21 +367,11 @@ void ModbusUtils::handleModbus(UstepperS32 *stepper) {
 
     if (mode != previousMode) {
         commandState = CMD_STATE_IDLE;
-        // Entering a command mode: whatever is currently in the command
-        // registers is treated as "seen", so only registers written after the
-        // mode selection count as a new command (no stale command execution).
-        lastCommandSeq[0] = mb.Hreg(regPairs[2][0]);
-        lastCommandSeq[1] = mb.Hreg(regPairs[2][1]);
-        lastCommandSeq[2] = mb.Hreg(regPairs[3][0]);
-        lastCommandSeq[3] = mb.Hreg(regPairs[3][1]);
         // Entering moveToAngle mode: stop any current motion and preload the
         // target with the current angle so the motor does not jump.
         if (mode == 0 && !dropinMode && !torqueMode) {
             stepper->stop(HARD);
-            float currentAngle = stepper->encoder.getAngleMoved();
-            floatToRegisters(currentAngle, regs);
-            mb.Hreg(regPairs[0][1], regs[0]); // Low part
-            mb.Hreg(regPairs[0][0], regs[1]); // High part
+            writeFloatAt(8, stepper->encoder.getAngleMoved());
         }
         previousMode = mode;
     }
@@ -235,16 +397,16 @@ void ModbusUtils::handleModbus(UstepperS32 *stepper) {
         }
     }
 
-    float receivedValue = registersToFloat(mode);
+    float receivedValue = (mode == 4) ? readFloatAt(47) : registersToFloat(mode);
 
     switch (mode) {
-        case 0: // moveToAngle - continuous mode, apply every call (validated float)
+        case 0: // moveToAngle / compliant position - continuous mode, validated float
             if (isValidFloat(receivedValue)) {
                 stepper->moveToAngle(receivedValue);
             }
             break;
 
-        case 1: // setRPM - continuous mode, apply every call (validated float, clamped in library)
+        case 1: // setRPM - continuous mode, validated float (clamped in library)
             if (isValidFloat(receivedValue)) {
                 stepper->setRPM(receivedValue);
             }
@@ -289,6 +451,12 @@ void ModbusUtils::handleModbus(UstepperS32 *stepper) {
                 }
             }
             break;
+
+        case 4: // direct torque command (TORQUE mode only) - continuous
+            if (torqueMode && isValidFloat(receivedValue)) {
+                stepper->setTorque(receivedValue);
+            }
+            break;
     }
 }
 
@@ -303,14 +471,30 @@ void ModbusUtils::floatToRegisters(float value, uint16_t *regs) {
     regs[1] = data.u[1]; // High part of the float
 }
 
-// Convert two 16-bit registers to a float
+float ModbusUtils::readFloatAt(uint16_t lowAddr) {
+    union {
+        uint16_t reg[2];
+        float value;
+    } converter;
+    converter.reg[0] = mb.Hreg(lowAddr);      // Low word at lower address
+    converter.reg[1] = mb.Hreg(lowAddr + 1);  // High word at address + 1
+    return converter.value;
+}
+
+void ModbusUtils::writeFloatAt(uint16_t lowAddr, float value) {
+    floatToRegisters(value, regs);
+    mb.Hreg(lowAddr, regs[0]);
+    mb.Hreg(lowAddr + 1, regs[1]);
+}
+
+// Convert two 16-bit registers of a command-mode pair to a float
 float ModbusUtils::registersToFloat(uint8_t index) {
     union {
         uint16_t reg[2];
         float value;
     } converter;
 
-    if (index >= 10) {
+    if (index >= 4) {
         return 0.0f;
     }
     converter.reg[1] = mb.Hreg(regPairs[index][0]); // High part

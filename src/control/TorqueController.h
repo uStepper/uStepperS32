@@ -96,6 +96,9 @@ class TorqueController
 	/** Net commanded shaft torque in % of rated torque (excludes detent compensation). */
 	float getTorquePercent(void) const { return torqueCmdPct; }
 	float getComplianceTorquePct(void) const { return complianceLimitPct; }
+	float getTorqueLimitPct(void) const { return torqueLimitPct; }
+	float getHoldBandEnterDeg(void) const { return holdEnterDeg; }
+	float getHoldBandExitDeg(void) const { return holdExitDeg; }
 	float getActuatorTorquePercent(void) const { return actTorquePct; }
 	float getCompTorquePercent(void) const { return compTorquePct; }
 	/** Actual coil current corresponding to the applied vector, in A (RMS). */

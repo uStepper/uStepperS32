@@ -174,6 +174,26 @@ step as threshold. Removed in the review cleanup: `setMinCurrent()`,
 
 See `docs/ModbusUtilitiesDocumentation.md` for the Modbus register map.
 
+### Modbus / ESPHome compliant-position example
+
+`examples/03_Applications/ModbusSlaveCompliantPosition` runs `setup(TORQUE, 200)`
+and exposes the compliant-position profile over Modbus RTU at 9600 baud for the
+uStepper WiFi Shield ESPHome integration (`ustepper.yaml`):
+
+- Operation Mode 0 (default): target angle registers 8/9 are the compliant
+  position reference (`setPosition`).
+- Operation Mode 4: direct torque command registers 47/48 (`setTorque`).
+- Registers 30..48 configure compliance torque limit, global torque limit,
+  yield band, response preset, manual position gains, quiet hold band, direct
+  torque command, outputs enable and one-shot zero-position / clear-fault
+  commands.
+- Registers 52..69 report torque position, torque command, coil current,
+  full-scale current, effective yield band, target error, velocity, status
+  bits, faults and loop overruns.
+Keep the shaft free and stationary during reset so the boot electrical-angle
+calibration succeeds; if it fails the sketch keeps answering Modbus and the
+fault is visible in status register 66 bit0 and calibration fault register 69.
+
 ## Validation note
 
 The measured numbers in `docs/TORQUE_CONTROL_VALIDATION.md` were collected with
