@@ -30,8 +30,8 @@ static void printStatus()
 {
 	Serial.print(F("torque=")); Serial.print(stepper.getTorque(), 1);
 	Serial.print(F(" %  current=")); Serial.print(stepper.getCurrentA(), 3);
-	Serial.print(F(" A  loadAngle=")); Serial.print(stepper.getLoadAngleDeg(), 1);
-	Serial.print(F(" deg  pos=")); Serial.print(stepper.getPositionDeg(), 2);
+	Serial.print(F(" A  pos=")); Serial.print(stepper.getPositionDeg(), 2);
+	Serial.print(F(" deg  sat=")); Serial.print(stepper.isCurrentSaturated() ? 1 : 0);
 	Serial.print(F(" deg  vel=")); Serial.print(stepper.torque.getVelocityDegPerSec(), 1);
 	Serial.println(F(" deg/s"));
 }
@@ -107,8 +107,7 @@ void setup()
 	}
 	stepper.setMotorParameters(0.42f, 1.7f, 200);
 	stepper.setTorqueLimit(50.0f);   // start conservative
-	stepper.setMinCurrent(15.0f);
-	stepper.setTorque(0.0f);         // free
+	stepper.setTorque(0.0f);         // zero torque command
 	help();
 }
 

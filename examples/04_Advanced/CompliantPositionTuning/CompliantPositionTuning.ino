@@ -10,7 +10,8 @@
  * Serial commands (115200 baud, newline):
  *   p<deg>   position reference (default 0)
  *   l<pct>   strict maximum counter-torque (default 100 % of rated)
- *   y<deg>   yield band in mechanical degrees (default 2.0)
+ *   y<deg>   yield band in mechanical degrees (default 2.0; the effective
+ *            band is max(configured, limit/8 %/deg) for loop stability)
  *   m<steps>,<torqueNm>,<currentA>  motor (default 200,0.42,1.7)
  *   g<1..5>  response preset (1 soft ... 5 stiff; default 3)
  *   k<kp>,<ki>  custom stiffness/integral (Kd off; advanced)
@@ -41,9 +42,10 @@ static void printStatus()
 	Serial.print(F(" deg  vel=")); Serial.print(stepper.torque.getVelocityDegPerSec(), 1);
 	Serial.print(F(" deg/s  torque=")); Serial.print(stepper.getTorque(), 1);
 	Serial.print(F(" %  current=")); Serial.print(stepper.getCurrentA(), 3);
-	Serial.print(F(" A  loadAngle=")); Serial.print(stepper.getLoadAngleDeg(), 1);
-	Serial.print(F(" deg  y=")); Serial.print(stepper.torque.getYieldBandDeg(), 2);
-	Serial.print(F(" deg  g=")); Serial.println(responseLevel);
+	Serial.print(F(" A  y=")); Serial.print(stepper.torque.getYieldBandDeg(), 2);
+	Serial.print(F(" deg  yEff=")); Serial.print(stepper.getEffectiveYieldBandDeg(), 2);
+	Serial.print(F(" deg  sat=")); Serial.print(stepper.isCurrentSaturated() ? 1 : 0);
+	Serial.print(F(" g=")); Serial.println(responseLevel);
 }
 
 static void help()
@@ -151,7 +153,6 @@ void setup()
 	stepper.setRatedTorqueCurrent(0.42f, 1.7f);
 	stepper.setTorqueLimit(100.0f);
 	stepper.setComplianceTorque(100.0f);
-	stepper.setMinCurrent(0.0f);
 	stepper.setTorqueYieldBand(2.0f);
 	// Response presets 1 (soft) .. 5 (stiff); can be changed at runtime with g.
 	stepper.setResponse(3);

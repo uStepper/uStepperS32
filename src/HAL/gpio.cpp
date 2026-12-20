@@ -18,12 +18,30 @@ void GPIO::toggle()
 
 void GPIO::set()
 {
-	this->_port->BSRR |= _pinMask;
+	this->_port->BSRR = _pinMask;
 }
 
 void GPIO::reset()
 {
-	this->_port->BSRR |= _pinMask << 16;
+	this->_port->BSRR = _pinMask << 16;
+}
+
+void GPIO::setInputModeFast()
+{
+	if (this->_pin < 16)
+	{
+		uint32_t shift = this->_pin * 2U;
+		this->_port->MODER = (this->_port->MODER & ~(3UL << shift));
+	}
+}
+
+void GPIO::setAlternateModeFast()
+{
+	if (this->_pin < 16)
+	{
+		uint32_t shift = this->_pin * 2U;
+		this->_port->MODER = (this->_port->MODER & ~(3UL << shift)) | (2UL << shift);
+	}
 }
 
 bool GPIO::read()

@@ -11,7 +11,7 @@ class Semaphore
 	void releaseLock();
 
   private:
-	bool lock = 0;
+	volatile bool lock = 0;
 };
 
 #endif

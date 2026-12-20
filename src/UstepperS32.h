@@ -19,6 +19,7 @@ class UstepperS32;
 #define FREEWHEELBRAKE 0 /**< Define label users can use as argument for setBrakeMode() function to specify freewheeling as brake mode. This will result in no holding torque at standstill */
 #define COOLBRAKE 1		 /**< Define label users can use as argument for setBrakeMode() function to make the motor brake by shorting the two bottom FET's of the H-Bridge. This will provide less holding torque, but will significantly reduce driver heat */
 #define HARDBRAKE 2		 /**< Define label users can use as argument for setBrakeMode() function to use full specified current for braking. This will provide high holding torque, but will make the driver (and motor) dissipate power*/
+#define COMPLIANTBRAKE 3 /**< Stop and hold the current position with the compliant position loop (TORQUE-calibrated firmware). The shaft yields if external torque exceeds the compliance/global torque limit. */
 
 #define CW 1  /**< Define label users can use as argument for runContinous() function to specify clockwise direction */
 #define CCW 0 /**< Define label users can use as argument for runContinous() function to specify counterclockwise direction */
@@ -36,6 +37,12 @@ class UstepperS32;
 #define CLOSEDLOOP 2   /**< Legacy closed-loop mode (deprecated: use TORQUE mode with the position API instead) */
 #define TORQUE 3	   /**< Value defining encoder-based torque/servo control mode*/
 #define PID CLOSEDLOOP /**< Value defining PID mode for normal library functions. only here for backwards compatibility*/
+
+// Unified loop modes exposed through Modbus register 22 / ESPHome
+#define LOOP_OPEN 0          /**< Open-loop standard step/direction control (NORMAL) */
+#define LOOP_CLOSED 1        /**< Legacy closed-loop PID control (CLOSEDLOOP) */
+#define LOOP_COMPLIANT 2     /**< Torque-mode closed-loop compliant position control */
+#define LOOP_DIRECT_TORQUE 3 /**< Torque-mode direct torque control */
 
 #define ACCELERATIONCONVERSION 0.0220 //1.0 / (DRIVERCLOCKFREQ*DRIVERCLOCKFREQ / (512*256) / 16777216) /**< page 74 datasheet*/
 #define VELOCITYCONVERSION 1.677 //1.0 / (DRIVERCLOCKFREQ/2/8388608)   /**< page 74 datasheet*/
@@ -118,10 +125,32 @@ class UstepperS32
 			   uint8_t holdCurrent = 30);
 
 	/**
+	 * @brief      Get the active loop mode (LOOP_OPEN, LOOP_CLOSED,
+	 *             LOOP_COMPLIANT or LOOP_DIRECT_TORQUE).
+	 */
+	uint8_t getLoopMode(void) const { return loopMode; }
+
+	/**
+	 * @brief      Switch the control loop at runtime.
+	 *
+	 *             Open/closed loop are always available (except in DROPIN).
+	 *             Compliant and direct torque require a sketch that booted in
+	 *             TORQUE mode so the electrical angle is calibrated
+	 *             (torqueReady == true); otherwise the call returns false.
+	 *
+	 * @param[in]  newLoopMode  LOOP_OPEN, LOOP_CLOSED, LOOP_COMPLIANT or
+	 *                          LOOP_DIRECT_TORQUE
+	 * @return     true if the loop mode was applied
+	 */
+	bool setLoopMode(uint8_t newLoopMode);
+
+	/**
 	 * @brief      Set the velocity in rpm
 	 *
 	 *             This function lets the user set the velocity of the motor in rpm.
-	 *             A negative value switches direction of the motor.
+	 *             A negative value switches direction of the motor. Non-finite values are
+	 *             treated as 0 and the magnitude is clamped to the signed
+	 *             24-bit VACTUAL range.
 	 *
 	 * @param[in]  rpm  - The velocity in rotations per minute
 	 */
@@ -242,37 +271,53 @@ class UstepperS32
 	 * @brief      Set the maximum acceleration of the stepper motor.
 	 *
 	 *             This function lets the user set the max acceleration used
-	 *             by the stepper driver.
+	 *             by the stepper driver. Values that exceed the TMC5130 AMAX
+	 *             register limit at the selected microstepping resolution are
+	 *             clamped; use getMaxAcceleration() to read the applied value.
 	 *
 	 * @param[in]      acceleration  - Maximum acceleration in fullsteps/s^2
+	 * @return     true if applied as requested, false if invalid or clamped
 	 */
-	void setMaxAcceleration(float acceleration, bool applyToDriver = true);
+	bool setMaxAcceleration(float acceleration, bool applyToDriver = true);
 
 	/**
 	 * @brief      Set the maximum deceleration of the stepper motor.
 	 *
-	 *             This function lets the user set the max deceleration used
-	 *             by the stepper driver.
+	 *             Values that exceed the TMC5130 DMAX register limit at the
+	 *             selected microstepping resolution are clamped; use
+	 *             getMaxDeceleration() to read the applied value.
 	 *
 	 * @param[in]      deceleration  - Maximum deceleration in fullsteps/s^2
+	 * @return     true if applied as requested, false if invalid or clamped
 	 */
-	void setMaxDeceleration(float deceleration, bool applyToDriver = true);
+	bool setMaxDeceleration(float deceleration, bool applyToDriver = true);
 
 	/**
 	 * @brief      Set the maximum velocity of the stepper motor.
 	 *
-	 *             This function lets the user set the max velocity used
-	 *             by the stepper driver.
+	 *             Values that exceed the TMC5130 VMAX register limit at the
+	 *             selected microstepping resolution are clamped; use
+	 *             getMaxVelocity() to read the applied value.
 	 *
 	 * @param[in]      velocity  - Maximum velocity in fullsteps/s
+	 * @return     true if applied as requested, false if invalid or clamped
 	 */
-	void setMaxVelocity(float velocity, bool applyToDriver = true);
+	bool setMaxVelocity(float velocity, bool applyToDriver = true);
+
+	/** @brief Get the applied maximum acceleration in fullsteps/s^2. */
+	float getMaxAcceleration(void) const;
+	/** @brief Get the applied maximum deceleration in fullsteps/s^2. */
+	float getMaxDeceleration(void) const;
+	/** @brief Get the applied maximum velocity in fullsteps/s. */
+	float getMaxVelocity(void) const;
 
 	/**
 	 * @brief      Enable TMC5130 StallGuard
 	 *
 	 *             	This function enables the builtin stallguard offered from TMC5130 stepper driver.
 	 * 				The threshold should be tuned as to trigger stallguard before a step is lost.
+	 *				Not available in TORQUE mode (ignored there: StallGuard would leave
+	 *				direct-current mode); use encoder stall detection instead.
 	 *
 	 * @param	   threshold 	- stall sensitivity. A value between -64 and +63
 	 * @param      stopOnStall  - should the driver automatic stop the motor on a stall
@@ -291,7 +336,9 @@ class UstepperS32
 
 	/**
 	 * @brief      	This method returns a bool variable indicating wether the motor is stalled or not.
-	 * 				Uses the default stallguard threshold, unless this has been changed by .enableStallguard()
+	 * 				Uses the default stallguard threshold, unless this has been changed by .enableStallguard().
+	 *				Passive getter: returns false when StallGuard was not enabled
+	 *				(does not reconfigure the driver).
 	 *
 	 * @return     	0 = not stalled, 1 = stalled
 	 */
@@ -319,6 +366,7 @@ class UstepperS32
 	 * 				FREEWHEELBRAKE - This will result in no holding torque at standstill
 	 *				COOLBRAKE 1 - This will make the motor brake by shorting the two bottom FET's of the H-Bridge. This will provide less holding torque, but will significantly reduce driver heat
 	 *				HARDBRAKE 2 - This will make the motor brake by sending the full specified current through the coils. This will provide high holding torque, but will make the driver (and motor) dissipate power
+	 *				COMPLIANTBRAKE 3 - Calls stopCompliant(): stop and hold the current position with the compliant position loop (TORQUE-calibrated firmware; yields above compliance limit). In TORQUE mode FREEWHEELBRAKE releases the outputs; COOLBRAKE/HARDBRAKE remain standard-driver only.
 	 *
 	 * @param[in]   brakeCurrent (optional) -  if HARDBRAKE is use as mode, this argument can set the current to use for braking (0-100% of 2A).
 	 * 				If argument is not specified, the motor will brake with 25% of max current
@@ -383,8 +431,26 @@ class UstepperS32
 	 *
 	 * @param      mode  -	can be set to "HARD" for no deceleration phase
 	 *						or "SOFT" for deceleration phase.
+	 	 *				In TORQUE mode stop() clears the torque command to 0 % and leaves
+	 *				position mode (coils stay enabled with zero current vector). Use
+	 *				freewheelTorque() to disable the driver outputs.
 	 */
 	void stop(bool mode = HARD);
+
+	/**
+	 * @brief      This method stops the motor and holds the current shaft
+	 *             position with the compliant position loop (compliance /
+	 *             global torque limits still apply; external torque above the
+	 *             limit can back-drive the shaft).
+	 *
+	 *             Requires a TORQUE-calibrated sketch. If currently in
+	 *             direct-torque or open/closed loop mode, it switches to the
+	 *             compliant loop at the current position. If torque mode is not
+	 *             calibrated it falls back to stop(HARD) and returns false.
+	 *
+	 * @return     true if compliant hold is active, false if fallback stop used
+	 */
+	bool stopCompliant(void);
 
 	/**
 	 * @brief      This method returns the current PID error
@@ -394,6 +460,8 @@ class UstepperS32
 
 	/**
 	 * @brief      	This method is used to check the orientation of the motor connector.
+	 *				Saves and restores the active mode/PID state; ignored in TORQUE
+	 *				mode. Each test move is time-limited (5 s).
 	 *
 	 * @param[in]  	distance - the amount of degrees the motor shaft should rotate during orientation determination.
 	 *
@@ -414,7 +482,11 @@ class UstepperS32
 	 *  yield band and a constant torque of this value outside it. */
 	void setComplianceTorque(float percent);
 
-	/** Set the yield band in mechanical degrees (spring transition width). */
+	/** Set the yield band in mechanical degrees (spring transition width).
+	 *  In automatic response mode the effective band is widened to
+	 *  max(configured, T_limit/8 %/deg) for loop stability; in manual gain mode
+	 *  it is max(T_limit/Kp, 0.02 deg). Use the torque controller's
+	 *  getEffectiveYieldBandDeg() to read the effective value. */
 	void setTorqueYieldBand(float degrees);
 
 	/** Load/clear the full-revolution detent compensation table. */
@@ -428,9 +500,6 @@ class UstepperS32
 	/** Re-enable the driver outputs with zero current after freewheelTorque(). */
 	void enableTorqueOutputs(void);
 
-	/** Set the minimum current floor used in position/cogging mode (percent of rated current). */
-	void setMinCurrent(float percent);
-
 	/** Set an absolute position reference in degrees (compliant position mode). */
 	void setPosition(float degrees);
 
@@ -440,21 +509,17 @@ class UstepperS32
 	/** Enable or disable cogging feed-forward compensation. */
 	void setCoggingComp(bool enable);
 
-	/** Optional stiction-break assist: extra torque for a short time when the
-	 *  position loop is saturated and the shaft is stationary (0 = off). */
-	void setStictionKick(float percent, uint16_t milliseconds = 100);
-
-	/** Continuous Coulomb-friction compensation while the shaft is stationary
-	 *  (percent of rated torque; 0 = off). Helps the spring return to zero. */
-	void setFrictionComp(float percent, uint16_t milliseconds = 2);
-
 	/** Continuous Coulomb friction feed-forward inside the yield band. */
 	void setStictionComp(float percent, float deadbandDeg = 0.1f, float rampDeg = 0.2f);
 
 	/** Quiet hold band: zero drive inside enterDeg until |error| exceeds exitDeg. */
 	void setHoldBand(float enterDeg, float exitDeg = -1.0f);
 
-	/** Run the cogging calibration routine (motor must be unloaded). */
+	/** Speed gates of the quiet hold band in deg/s (enter: latch only below,
+	 *  exit: unlatch above). Defaults: 5 deg/s enter, 10 deg/s exit. */
+	void setHoldBandSpeed(float enterDegPerSec, float exitDegPerSec);
+
+	/** Run the cogging calibration routine (motor must be unloaded and in position mode). */
 	bool calibrateCogging(void);
 
 	/** Zero the reported position at the current shaft angle. */
@@ -472,11 +537,41 @@ class UstepperS32
 	/** Change the number of full steps per revolution (e.g. 200 or 400). */
 	void setFullSteps(uint16_t fullSteps);
 
+	/**
+	 * @brief Change the microstepping resolution (microsteps per full step).
+	 *
+	 * Valid values are 1, 2, 4, 8, 16, 32, 64, 128 and 256 (default 256).
+	 * The preferred place is before setup(). It can also be called after
+	 * setup() while the motor is stationary; in NORMAL/CLOSEDLOOP the
+	 * position counters are rescaled and the ramp registers are reapplied.
+	 * In DROPIN mode call it before setup() (the external step size must
+	 * divide the configured microstepping resolution).
+	 *
+	 * @return true if applied, false for an unsupported resolution or if
+	 *         the motor is not stationary / setup is not compatible.
+	 */
+	bool setMicrostepping(uint16_t microstepsPerFullStep);
+
+	/** Get the configured microsteps per full step (default 256). */
+	uint16_t getMicrostepping(void) const { return microSteps; }
+
 	float getTorque(void);
-	float getLoadAngleDeg(void);
 	float getCurrentA(void);
 	float getPositionDeg(void);
 	uint32_t getLoopTimeUs(void);
+	uint32_t getMaxLoopTimeUs(void);
+	uint32_t getLoopOverrunCount(void);
+	/** Effective yield band after the stability cap has been applied (deg). */
+	float getEffectiveYieldBandDeg(void);
+	/** Driver full-scale current at the configured IRUN/IHOLD (A RMS). */
+	float getFullScaleCurrentA(void);
+	/** True when the requested torque exceeds the driver's current capability. */
+	bool isCurrentSaturated(void);
+	/** True while the driver reports an overtemperature pre-warning (torque derated). */
+	bool isOvertempWarning(void);
+	/** Reason code of the last electrical calibration attempt (0 = OK,
+	 *  1 encoder read, 2 sign test, 3 min move, 4 asymmetry). */
+	uint8_t getElectricalCalibrationFault(void);
 	int16_t getMSCURACT_A(void);
 	int16_t getMSCURACT_B(void);
 	uint16_t getMSCNT(void);
@@ -488,7 +583,8 @@ class UstepperS32
 	/**
 	 * @brief Run encoder calibration routine. Motor runs at constant speed
 	 *        for multiple revolutions while sampling encoder vs driver position.
-	 *        Blocking call, takes ~60-90 seconds depending on speed.
+	 *        Blocking call, takes ~70-90 seconds depending on speed.
+	 *        Not available in TORQUE mode (returns false).
 	 * @param current Motor current in percent for calibration (default 30%).
 	 * @return true if calibration succeeded and was saved to flash.
 	 */
@@ -500,7 +596,10 @@ class UstepperS32
 	bool isEncoderCalibrated(void);
 
 	/**
-	 * @brief Erase encoder calibration from flash.
+	 * @brief Erase encoder calibration from flash (blocking, erases sector 5,
+	 *        which stalls the CPU for 1.3-2.6 s).
+	 *        In TORQUE mode the outputs are freewheeled first and the timer is
+	 *        paused during the erase; call enableTorqueOutputs() afterwards.
 	 */
 	bool eraseEncoderCalibration(void);
 
@@ -538,12 +637,21 @@ class UstepperS32
 	EncoderCalibration encoderCalibration;
 	bool torqueReady = false;
 	uint8_t torqueFault = 0;
+	volatile uint8_t loopMode = LOOP_OPEN;
 
 	float rpmToVelocity;
 	float angleToStep;
 
-	uint16_t microSteps;
-	uint16_t fullSteps;
+	uint16_t microSteps = 256;
+	uint16_t fullSteps = 200;
+	bool driverInitialized = false;
+
+	/** Recompute all conversion factors from fullSteps and microSteps. */
+	void updateConversionConstants(void);
+	/** Recompute clamped driver ramp values from the user-facing limits. */
+	void recalculateRampValues(void);
+	/** Write the current max acceleration / deceleration registers. */
+	void applyRampLimitsToDriver(void);
 
 	float stepsPerSecondToRPM;
 	float RPMToStepsPerSecond;
@@ -563,6 +671,9 @@ class UstepperS32
 	/** This variable holds the default stall threshold, but can be updated by the user. */
 	int8_t stallThreshold = 4;
 
+	/** RPM used when configuring StallGuard (for TCOOLTHRS). */
+	float stallRpm = 10.0f;
+
 	/** This variable hold the default state for Stallguard (stopOnStall) */
 	bool stallStop = false;
 
@@ -571,6 +682,14 @@ class UstepperS32
 
 	/** Flag to keep track of shaft direction setting */
 	volatile bool shaftDir = 0;
+	/** True once shaft direction was calibrated to the unified torque/Modbus
+	 *  convention (positive steps increase raw angle / torque position). */
+	bool shaftDirUnified = false;
+	/** Closed-loop callback flips the encoder angle sign when the unified
+	 *  direction convention (encoder angle-moved decreases for positive steps) is used. */
+	volatile bool closedLoopMeasuredInvert = false;
+	/** One-time tiny-move calibration of the unified shaft direction. */
+	void calibrateUnifiedDirection(void);
 	friend uint8_t getUstepperMode();
 	friend void dropInHandler();
 };

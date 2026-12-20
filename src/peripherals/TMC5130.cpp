@@ -8,41 +8,49 @@ TMC5130::TMC5130() : spiHandle(
 						 GPIO(LL_GPIO_PIN_13, 13, GPIOB),
 						 GPIO(LL_GPIO_PIN_12, 12, GPIOB),
 						 SPI2),
-					 enablePin(LL_GPIO_PIN_1, 1, GPIOA), //#TODO: USE PIN DEFINITIONS FROM gpio.h
+					 enablePin(LL_GPIO_PIN_1, 1, GPIOA),
 					 sdPin(LL_GPIO_PIN_8, 8, GPIOC),
 					 spiPin(LL_GPIO_PIN_1, 1, GPIOC),
-					 stepPin(LL_GPIO_PIN_1, 1, GPIOC),
-					 dirPin(LL_GPIO_PIN_1, 1, GPIOC),
 					 semaphore()
 {
 }
 
-void TMC5130::init()
+// TMC5130 CHOPCONF.MRES: 0 = 256 microsteps ... 8 = full step.
+static int8_t microstepsToMres(uint16_t microsteps)
 {
+	switch (microsteps)
+	{
+	case 256: return 0;
+	case 128: return 1;
+	case 64: return 2;
+	case 32: return 3;
+	case 16: return 4;
+	case 8: return 5;
+	case 4: return 6;
+	case 2: return 7;
+	case 1: return 8;
+	default: return -1;
+	}
+}
+
+void TMC5130::init(uint16_t microstepsPerFullStep)
+{
+	if (microstepsToMres(microstepsPerFullStep) < 0)
+		microstepsPerFullStep = 256;
+	this->microSteps = microstepsPerFullStep;
+	uint8_t mres = (uint8_t)microstepsToMres(this->microSteps);
+
 	this->enablePin.configureOutput();
 	this->enablePin.set(); //Set EN high
 	this->spiHandle.init();
+	// TMC5130 requires SPI mode 3 (clock idle high, data sampled on the second edge).
+	this->spiHandle.setClockMode(true, true);
 	this->sdPin.configureOutput();
 	this->spiPin.configureOutput();
 
-
-	if (ptr->mode == DROPIN)
-	{
-		//this->stepPin.configureOutput();
-		//this->dirPin.configureOutput();
-		this->sdPin.reset(); //Set SD_MODE pin low
-		this->spiPin.set();  //Set SPI_MODE pin high
-
-		//this->dirPin.reset();
-		//this->stepPin.reset();
-		this->enablePin.reset(); //Set EN low
-	}
-	else
-	{
-		this->sdPin.reset(); //Set SD_MODE pin low
-		this->spiPin.set();  //Set SPI_MODE pin high
-		this->enablePin.reset(); //Set EN low
-	}
+	this->sdPin.reset(); // SD_MODE low: internal ramp generator mode
+	this->spiPin.set();  // SPI_MODE high: SPI interface available
+	this->enablePin.reset(); // ENN low: driver enabled
 
 	this->reset();
 
@@ -52,7 +60,7 @@ void TMC5130::init()
 	this->enableStealth();
 
 	/* Set all-round chopper configuration */
-	this->writeRegister(CHOPCONF, TOFF(2) | TBL(2) | HSTRT_TFD(4) | HEND(0) | DEDGE(0));
+	this->writeRegister(CHOPCONF, MRES(mres) | TOFF(2) | TBL(2) | HSTRT_TFD(4) | HEND(0) | DEDGE(0));
 
 	/* Set startup ramp mode */
 	this->setRampMode(POSITIONING_MODE);
@@ -66,12 +74,22 @@ void TMC5130::init()
 
 	this->stop();
 
-	while (this->readRegister(VACTUAL) != 0)
+	uint32_t t0 = millis();
+	while (this->readRegister(VACTUAL) != 0 && (millis() - t0) < 1000)
 		;
+}
 
-
-
-
+bool TMC5130::setMicrostepping(uint16_t microstepsPerFullStep)
+{
+	int8_t mres = microstepsToMres(microstepsPerFullStep);
+	if (mres < 0)
+		return false;
+	this->microSteps = microstepsPerFullStep;
+	uint32_t chopconf = (uint32_t)this->readRegister(CHOPCONF);
+	chopconf &= ~(0x0FUL << 24);
+	chopconf |= (uint32_t)MRES((uint32_t)mres);
+	this->writeRegister(CHOPCONF, chopconf);
+	return true;
 }
 
 int32_t TMC5130::getVelocity(void)
@@ -99,16 +117,19 @@ void TMC5130::enableStallguard(int8_t threshold, bool stopOnStall, float rpm)
 	else if (threshold < -64)
 		threshold = -64;
 
-	rpm = abs(rpm);
+	rpm = fabsf(rpm);
 	// Limit rpm
 	if (rpm > 1000)
 		rpm = 1000;
 	else if (rpm < 2)
 		rpm = 2;
 
-	/* Disable StealthChop for stallguard operation */
-	this->writeRegister(GCONF, EN_PWM_MODE(0) | I_SCALE_ANALOG(1));
-	this->setShaftDirection(ptr->shaftDir);
+	/* Disable StealthChop for stallguard operation (read-modify-write so
+	   direction, direct_mode and diagnostic bits are preserved). */
+	int32_t gconf = this->readRegister(GCONF);
+	gconf &= ~(int32_t)EN_PWM_MODE(1);
+	gconf |= (int32_t)I_SCALE_ANALOG(1);
+	this->writeRegister(GCONF, (uint32_t)gconf);
 
 	// Configure COOLCONF for stallguard
 	this->writeRegister(COOLCONF, SGT(threshold) | SFILT(1) | SEMIN(5) | SEMAX(2) | SEDN(1));
@@ -130,9 +151,10 @@ void TMC5130::enableStallguard(int8_t threshold, bool stopOnStall, float rpm)
 
 void TMC5130::disableStallguard(void)
 {
-	// Reenable stealthchop
-	this->writeRegister(GCONF, EN_PWM_MODE(1) | I_SCALE_ANALOG(1));
-	this->setShaftDirection(ptr->shaftDir);
+	// Reenable stealthchop (read-modify-write, preserve other GCONF bits)
+	int32_t gconf = this->readRegister(GCONF);
+	gconf |= (int32_t)(EN_PWM_MODE(1) | I_SCALE_ANALOG(1));
+	this->writeRegister(GCONF, (uint32_t)gconf);
 
 	// Disable all stallguard configuration
 	this->writeRegister(COOLCONF, 0);
@@ -174,39 +196,19 @@ void TMC5130::setPosition(int32_t position)
 {
 	this->mode = DRIVER_POSITION;
 	this->setRampMode(POSITIONING_MODE);
-	this->writeRegister(XTARGET, position);
+	this->writeRegister(XTARGET, (uint32_t)position);
 	this->xTarget = position;
 }
 
 void TMC5130::setDirection(bool direction)
 {
 	this->mode = DRIVER_VELOCITY;
-	if (direction)
+	uint8_t target = direction ? VELOCITY_MODE_POS : VELOCITY_MODE_NEG;
+	if (this->currentRampMode != target)
 	{
-		this->writeRegister(RAMPMODE, VELOCITY_MODE_POS);
+		this->writeRegister(RAMPMODE, target);
+		this->currentRampMode = target;
 	}
-	else
-	{
-		this->writeRegister(RAMPMODE, VELOCITY_MODE_NEG);
-	}
-}
-void TMC5130::setRPM(float rpm)
-{
-	int32_t velocityDir = rpmToVelocity * rpm;
-
-	if (velocityDir > 0)
-	{
-		this->setDirection(1);
-	}
-	else
-	{
-		this->setDirection(0);
-	}
-
-	// The velocity cannot be signed
-	uint32_t velocity = abs(velocityDir);
-
-	this->setVelocity((uint32_t)velocity);
 }
 
 uint16_t TMC5130::getStallValue(void)
@@ -217,7 +219,6 @@ uint16_t TMC5130::getStallValue(void)
 
 void TMC5130::reset(void)
 {
-
 	// Reset stallguard
 	this->writeRegister(TCOOLTHRS, 0);
 	this->writeRegister(THIGH, 0);
@@ -235,24 +236,43 @@ void TMC5130::reset(void)
 	this->writeRegister(TPWMTHRS, 0);
 
 	this->writeRegister(RAMPMODE, 0);
-	this->writeRegister(VSTART, 0);
-	this->writeRegister(A1, 0);
-	this->writeRegister(V1, 0);
-	this->writeRegister(AMAX, 0);
-	this->writeRegister(VMAX, 0);
-	this->writeRegister(D1, 0);
-	this->writeRegister(VSTOP, 0);
+	this->writeRegister(VSTART_REG, 0);
+	this->writeRegister(A1_REG, 600);
+	this->writeRegister(V1_REG, 0);
+	this->writeRegister(AMAX_REG, 0);
+	this->writeRegister(VMAX_REG, 0);
+	this->writeRegister(DMAX_REG, 0);
+	this->writeRegister(D1_REG, 600);
+	this->writeRegister(VSTOP_REG, 10);
+
+	// Keep the software caches in sync with the reset register contents.
+	// A1/D1 keep the driver's power-on defaults and VSTOP must be >= 10 in
+	// positioning mode (TMC5130 datasheet).
+	this->VSTART = 0;
+	this->A1 = 600;
+	this->V1 = 0;
+	this->AMAX = 0;
+	this->VMAX = 0;
+	this->DMAX = 0;
+	this->D1 = 600;
+	this->VSTOP = 10;
+	this->currentRampMode = 0xFF;
+	this->currentPwmConf = 0;
 }
 
 void TMC5130::enableStealth()
 {
 	/* Set GCONF and enable stealthChop */
-	this->writeRegister(GCONF, EN_PWM_MODE(1) | I_SCALE_ANALOG(1));
+	int32_t gconf = this->readRegister(GCONF);
+	gconf |= (int32_t)(EN_PWM_MODE(1) | I_SCALE_ANALOG(1));
+	this->writeRegister(GCONF, (uint32_t)gconf);
 
 	this->setShaftDirection(0);
 
 	/* Set PWMCONF for StealthChop */
-	this->writeRegister(PWMCONF, PWM_AUTOSCALE(1) | PWM_GRAD(1) | PWM_AMPL(128) | PWM_FREQ(0) | FREEWHEEL(2));
+	uint32_t pwmconf = PWM_AUTOSCALE(1) | PWM_GRAD(1) | PWM_AMPL(128) | PWM_FREQ(0) | FREEWHEEL(2);
+	this->writeRegister(PWMCONF, pwmconf);
+	this->currentPwmConf = 0xFF;
 
 	/* Specifies the upper velocity (lower time delay) for operation in stealthChop voltage PWM mode */
 	this->writeRegister(TPWMTHRS, 5000);
@@ -276,12 +296,11 @@ void TMC5130::setShaftDirection(bool direction)
 	{
 		value &= ~(0x01 << 4);
 	}
-	this->writeRegister(GCONF, value);
+	this->writeRegister(GCONF, (uint32_t)value);
 }
 
 void TMC5130::setRampMode(uint8_t mode)
 {
-
 	switch (mode)
 	{
 	case POSITIONING_MODE:
@@ -293,8 +312,9 @@ void TMC5130::setRampMode(uint8_t mode)
 		this->writeRegister(VMAX_REG, this->VMAX);
 		this->writeRegister(DMAX_REG, this->DMAX);
 		this->writeRegister(D1_REG, this->D1);
-		this->writeRegister(VSTOP_REG, this->VSTOP);	 /* Minimum 10 in POSITIONING_MODE */
+		this->writeRegister(VSTOP_REG, this->VSTOP); /* Minimum 10 in POSITIONING_MODE */
 		this->writeRegister(RAMPMODE, POSITIONING_MODE); /* RAMPMODE = POSITIONING_MODE */
+		this->currentRampMode = POSITIONING_MODE;
 		break;
 
 	case VELOCITY_MODE_POS:
@@ -308,31 +328,36 @@ void TMC5130::setRampMode(uint8_t mode)
 		this->writeRegister(D1_REG, 0);
 		this->writeRegister(VSTOP_REG, 0);
 		this->writeRegister(RAMPMODE, VELOCITY_MODE_POS); /* RAMPMODE = VELOCITY_MODE_POS */
+		this->currentRampMode = VELOCITY_MODE_POS;
 		break;
 	}
 }
 
 void TMC5130::setAcceleration(uint32_t acceleration)
 {
-	this->AMAX = acceleration;
-
-	if (this->AMAX > 0xFFFE)
+	if (acceleration > 0xFFFE)
 	{
-		this->AMAX = 0xFFFE;
+		acceleration = 0xFFFE;
 	}
-
+	if ((uint16_t)acceleration == this->AMAX && this->currentRampMode != 0xFF)
+	{
+		return;
+	}
+	this->AMAX = (uint16_t)acceleration;
 	this->writeRegister(AMAX_REG, this->AMAX);
 }
 
 void TMC5130::setDeceleration(uint32_t deceleration)
 {
-	this->DMAX = deceleration;
-
-	if (this->DMAX > 0xFFFE)
+	if (deceleration > 0xFFFE)
 	{
-		this->DMAX = 0xFFFE;
+		deceleration = 0xFFFE;
 	}
-
+	if ((uint16_t)deceleration == this->DMAX && this->currentRampMode != 0xFF)
+	{
+		return;
+	}
+	this->DMAX = (uint16_t)deceleration;
 	this->writeRegister(DMAX_REG, this->DMAX);
 }
 
@@ -344,13 +369,15 @@ void TMC5130::stop(void)
 
 void TMC5130::setVelocity(uint32_t velocity)
 {
-	this->VMAX = velocity;
-
-	if (this->VMAX > 0x7FFE00)
+	if (velocity > 0x7FFE00)
 	{
-		this->VMAX = 0x7FFE00;
+		velocity = 0x7FFE00;
 	}
-
+	if (velocity == this->VMAX && this->currentRampMode != 0xFF)
+	{
+		return;
+	}
+	this->VMAX = velocity;
 	this->writeRegister(VMAX_REG, this->VMAX);
 }
 
@@ -372,18 +399,35 @@ void TMC5130::setHoldCurrent(uint8_t current)
 	this->updateCurrent();
 }
 
+// Serialize SPI access between the control ISR and the main context. Only
+// mask interrupts at or below the TIM4 control-loop priority (3); higher
+// priority interrupts such as the UART (priority 1) must still be able to
+// preempt, otherwise received Modbus/Ethernet bytes can be lost while the
+// torque loop is using the SPI bus.
+static inline uint32_t tmcSpiCriticalEnter(void)
+{
+	uint32_t basepri = __get_BASEPRI();
+	const uint32_t mask =
+		NVIC_EncodePriority(NVIC_GetPriorityGrouping(), 3, 0) << (8U - __NVIC_PRIO_BITS);
+	if (basepri < mask || basepri == 0)
+	{
+		__set_BASEPRI(mask);
+	}
+	return basepri;
+}
+
+static inline void tmcSpiCriticalExit(uint32_t basepri)
+{
+	__set_BASEPRI(basepri);
+}
+
 int32_t TMC5130::writeRegister(uint8_t address, uint32_t datagram)
 {
 	// Serialize SPI access between the control ISR and the main context.
-	uint32_t primask = __get_PRIMASK();
-	__disable_irq();
+	uint32_t basepri = tmcSpiCriticalEnter();
 
 	semaphore.getLock();
-	// Enable SPI mode 3 to use TMC5130
-	LL_SPI_SetClockPhase(this->spiHandle._spiChannel, LL_SPI_PHASE_2EDGE);
-	LL_SPI_SetClockPolarity(this->spiHandle._spiChannel, LL_SPI_POLARITY_HIGH);
-
-	uint32_t package = 0;
+	// SPI2 is configured once for TMC5130 mode 3 (CPOL=1, CPHA=1) in init().
 
 	// Add the value of WRITE_ACCESS to enable register write
 	address += 0x80;
@@ -392,34 +436,27 @@ int32_t TMC5130::writeRegister(uint8_t address, uint32_t datagram)
 
 	this->status = this->spiHandle.transmit8BitData(address);
 
-	package |= this->spiHandle.transmit8BitData((datagram >> 24) & 0xff);
-	package <<= 8;
-	package |= this->spiHandle.transmit8BitData((datagram >> 16) & 0xff);
-	package <<= 8;
-	package |= this->spiHandle.transmit8BitData((datagram >> 8) & 0xff);
-	package <<= 8;
-	package |= this->spiHandle.transmit8BitData((datagram)&0xff);
+	this->spiHandle.transmit8BitData((datagram >> 24) & 0xff);
+	this->spiHandle.transmit8BitData((datagram >> 16) & 0xff);
+	this->spiHandle.transmit8BitData((datagram >> 8) & 0xff);
+	this->spiHandle.transmit8BitData((datagram)&0xff);
 
 	this->spiHandle.csSet();
+	this->lastSpiOk = (this->spiHandle.getTransmissionStatus() == SPI_TRANSMISSION_SUCCESS);
 
 	semaphore.releaseLock();
 
-	__set_PRIMASK(primask);
+	tmcSpiCriticalExit(basepri);
 
-	return package;
+	return 0;
 }
 
 int32_t TMC5130::readRegister(uint8_t address)
 {
 	// Serialize SPI access between the control ISR and the main context.
-	uint32_t primask = __get_PRIMASK();
-	__disable_irq();
+	uint32_t basepri = tmcSpiCriticalEnter();
 
 	semaphore.getLock();
-
-	// Enable SPI mode 3 to use TMC5130
-	LL_SPI_SetClockPhase(this->spiHandle._spiChannel, LL_SPI_PHASE_2EDGE);
-	LL_SPI_SetClockPolarity(this->spiHandle._spiChannel, LL_SPI_POLARITY_HIGH);
 
 	// Request a reading on address
 	this->spiHandle.csReset(); //Set CS low
@@ -432,7 +469,7 @@ int32_t TMC5130::readRegister(uint8_t address)
 
 	// Read the actual value on second request
 	int32_t value = 0;
-	delayMicroseconds(1);		//TODO: check this
+	delayMicroseconds(1);		//CSN high time tCSH > 2 tCLK + 10 ns
 	this->spiHandle.csReset();//Set CS low
 	this->status = this->spiHandle.transmit8BitData(address);
 	value |= this->spiHandle.transmit8BitData(0x00);
@@ -444,57 +481,14 @@ int32_t TMC5130::readRegister(uint8_t address)
 	value |= this->spiHandle.transmit8BitData(0x00);
 	this->spiHandle.csSet(); //Set cs pin high
 
-	this->lastReadValue = value;
+	this->lastReadValue = (uint32_t)value;
+	this->lastSpiOk = (this->spiHandle.getTransmissionStatus() == SPI_TRANSMISSION_SUCCESS);
 
 	semaphore.releaseLock();
 
-	__set_PRIMASK(primask);
+	tmcSpiCriticalExit(basepri);
 
 	return value;
-}
-
-void TMC5130::setOperationMode(uint8_t mode)
-{
-	if (mode == TMC5130OperationModes::spi)
-	{
-		this->sdPin.reset(); //Set SD_MODE pin low
-		this->spiPin.set();  //Set SPI_MODE pin high
-	}
-	else if (mode == TMC5130OperationModes::stepDir)
-	{
-		this->sdPin.set(); //Set SD_MODE pin high
-		this->spiPin.reset();  //Set SPI_MODE pin low
-	}
-}
-
-void TMC5130::configureStepDir(uint8_t mres)
-{
-	// STEP/DIR mode: SD_MODE high, SPI_MODE stays high so SPI register access works.
-	this->sdPin.set();
-	this->spiPin.set();
-	this->enablePin.reset(); // EN active low -> driver enabled
-
-	// SpreadCycle (no StealthChop), keep analog current scaling as the board expects.
-	this->writeRegister(GCONF, EN_PWM_MODE(0) | I_SCALE_ANALOG(1));
-
-	// MicroPlyer interpolation disabled so each STEP is an exact MRES microstep.
-	this->writeRegister(CHOPCONF,
-						 MRES(mres) | INTPOL(0) | DEDGE(0) |
-						 TBL(2) | TOFF(5) | HSTRT_TFD(4) | HEND(0));
-
-	// No CoolStep / StallGuard in torque control.
-	this->writeRegister(COOLCONF, 0);
-	this->writeRegister(TCOOLTHRS, 0);
-	this->writeRegister(THIGH, 0);
-	this->writeRegister(SW_MODE, 0);
-
-	// Do not drop to a lower holding current while a torque is commanded.
-	this->writeRegister(TPOWERDOWN, 0);
-	this->writeRegister(IHOLD_IRUN, IRUN(0) | IHOLD(0) | IHOLDDELAY(0));
-
-	this->current = 0;
-	this->holdCurrent = 0;
-	this->mode = DRIVER_STOP;
 }
 
 void TMC5130::setIRUN(uint8_t irun)
@@ -567,9 +561,12 @@ void TMC5130::configureDirect(uint8_t irun)
 	this->spiPin.set();
 
 	// SpreadCycle, direct mode, internal current scaling reference as on the board.
+	int8_t mres = microstepsToMres(this->microSteps);
+	if (mres < 0)
+		mres = 0;
 	this->writeRegister(GCONF, EN_PWM_MODE(0) | I_SCALE_ANALOG(1) | (1UL << 16));
 	this->writeRegister(CHOPCONF,
-						MRES(0) | INTPOL(0) | DEDGE(0) |
+						MRES((uint32_t)mres) | INTPOL(0) | DEDGE(0) |
 						TBL(2) | TOFF(5) | HSTRT_TFD(4) | HEND(0));
 	this->writeRegister(COOLCONF, 0);
 	this->writeRegister(TCOOLTHRS, 0);
@@ -578,6 +575,7 @@ void TMC5130::configureDirect(uint8_t irun)
 	this->writeRegister(TPOWERDOWN, 0);
 	this->writeRegister(XTARGET, 0);
 	this->setDirectCurrentLimit(irun);
+	this->currentRampMode = 0xFF;
 }
 
 void TMC5130::setDirectCurrentLimit(uint8_t irun)

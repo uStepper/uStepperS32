@@ -110,7 +110,9 @@ void setup()
 	stepper.setResponse(3);
 	stepper.setMaxVelocity(40.0f);
 	stepper.setMaxAcceleration(300.0f);
+	// cogging calibration requires position mode (and the shaft unloaded)
 	stepper.setTorque(0.0f);
+	stepper.setPosition(0.0f);
 	stepper.zeroPosition();
 	help();
 }

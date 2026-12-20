@@ -7,6 +7,13 @@ Spi::Spi(csActivePolarity_t csPolarity, GPIO mosi, GPIO miso, GPIO sck, GPIO cs,
 	_sck = sck;
 	_cs = cs;
 	this->_spiChannel = spiChannel;
+	this->chipSelectActivePolarity = csPolarity;
+}
+
+void Spi::setClockMode(bool cpolHigh, bool cphaSecondEdge)
+{
+	LL_SPI_SetClockPolarity(this->_spiChannel, cpolHigh ? LL_SPI_POLARITY_HIGH : LL_SPI_POLARITY_LOW);
+	LL_SPI_SetClockPhase(this->_spiChannel, cphaSecondEdge ? LL_SPI_PHASE_2EDGE : LL_SPI_PHASE_1EDGE);
 }
 
 void Spi::init()
@@ -84,13 +91,17 @@ uint16_t Spi::transmit16BitData(uint16_t data, uint32_t timeout)
 {
 	LL_SPI_SetDataWidth(this->_spiChannel, LL_SPI_DATAWIDTH_16BIT);
 	
-	SPITIMEOUT(this->_spiChannel->SR, 1 << 7, true, timeout); // wait for BSY bit to Reset -> This will indicate that SPI is not busy in communication
+	SPITIMEOUT(this->_spiChannel->SR, 1 << 7, true, timeout); // wait for BSY bit to Reset
 	
-	SPITIMEOUT(this->_spiChannel->SR, 1 << 1, false, timeout); // wait for TXE bit to set -> This will indicate that the buffer is empty
+	SPITIMEOUT(this->_spiChannel->SR, 1 << 1, false, timeout); // wait for TXE bit to set
 
 	this->_spiChannel->DR = data; // send data
 	
-	SPITIMEOUT(this->_spiChannel->SR, 1 << 0, false, timeout); // Wait for RXNE to set -> This will indicate that the Rx buffer is not empty
+	SPITIMEOUT(this->_spiChannel->SR, 1 << 0, false, timeout); // Wait for RXNE
+
+	SPITIMEOUT(this->_spiChannel->SR, 1 << 7, true, timeout); // wait for BSY bit to Reset
+
+	SPITIMEOUT(this->_spiChannel->SR, 1 << 1, false, timeout); // wait for TXE bit to set
 
 	return this->_spiChannel->DR; //Return data
 }
@@ -106,20 +117,28 @@ void Spi::transmitBytes(uint8_t *data, uint8_t *response, uint8_t bytes)
 
 void Spi::csSet()
 {
-	this->_cs.set();		//Set cs pin high
+	if (this->chipSelectActivePolarity == activeLow)
+		this->_cs.set();
+	else
+		this->_cs.reset();
 }
 
 void Spi::csReset()
 {
-	this->_cs.reset(); //Set cs pin low
+	if (this->chipSelectActivePolarity == activeLow)
+		this->_cs.reset();
+	else
+		this->_cs.set();
 }
 
 void Spi::releaseMosi()
 {
-	this->_mosi.configureInput();
+	// Fast mode switch: only MODER changes to input, AFR/pull settings stay.
+	this->_mosi.setInputModeFast();
 }
 
 void Spi::engageMosi()
 {
-	this->_mosi.configureSpi(this->_spiChannel);
+	// Fast mode switch back to the alternate function configured by configureSpi().
+	this->_mosi.setAlternateModeFast();
 }

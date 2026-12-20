@@ -83,8 +83,24 @@ static bool flash_program_word(uint32_t address, uint32_t data)
 	flash_wait_busy();
 
 	bool ok = !(FLASH_SR_REG & (FLASH_SR_PGSERR | FLASH_SR_PGPERR | FLASH_SR_PGAERR | FLASH_SR_WRPERR));
-	FLASH_CR_REG &= ~FLASH_CR_PG;
+	FLASH_CR_REG &= ~(FLASH_CR_PG);
 	return ok;
+}
+
+// CRC-16-CCITT over a byte range (used for both RAM records and flash records).
+static uint16_t crc16Ccitt(const uint8_t *p, uint32_t len)
+{
+	uint16_t crc = 0xFFFF;
+	for (uint32_t i = 0; i < len; i++)
+	{
+		crc ^= (uint16_t)p[i] << 8;
+		for (uint8_t b = 0; b < 8; b++)
+		{
+			crc = (crc & 0x8000) ? (uint16_t)((crc << 1) ^ 0x1021)
+								 : (uint16_t)(crc << 1);
+		}
+	}
+	return crc;
 }
 
 EncoderCalibration::EncoderCalibration()
@@ -96,41 +112,42 @@ EncoderCalibration::EncoderCalibration()
 bool EncoderCalibration::isCalibrated(void)
 {
 	const CalibrationData_t *flashData = (const CalibrationData_t *)CALIBRATION_FLASH_BASE;
-	return (flashData->magic == CALIBRATION_MAGIC &&
-			flashData->tableSize == CALIBRATION_TABLE_SIZE);
+	if (flashData->magic != CALIBRATION_MAGIC ||
+		flashData->tableSize != CALIBRATION_TABLE_SIZE)
+	{
+		return false;
+	}
+	uint16_t crc = crc16Ccitt((const uint8_t *)flashData, sizeof(CalibrationData_t) - sizeof(data.checksum));
+	return crc == flashData->checksum;
 }
 
 bool EncoderCalibration::loadFromFlash(void)
 {
 	const CalibrationData_t *flashData = (const CalibrationData_t *)CALIBRATION_FLASH_BASE;
 
-	if (flashData->magic != CALIBRATION_MAGIC ||
-		flashData->tableSize != CALIBRATION_TABLE_SIZE)
+	if (!isCalibrated())
 	{
 		calibrationReady = false;
 		return false;
 	}
 
 	memcpy(&data, flashData, sizeof(CalibrationData_t));
-
-	uint16_t expected = data.checksum;
-	if (computeChecksum() != expected)
-	{
-		calibrationReady = false;
-		return false;
-	}
-
 	calibrationReady = true;
 	return true;
 }
 
 bool EncoderCalibration::saveToFlash(void)
 {
+	// From here on the table is unsaved until the write completes successfully.
+	calibrationReady = false;
+
 #if defined(ARDUINO_ARCH_STM32)
-	// Sector 5 is 128 KB at 0x08020000. Erasing it would destroy the running
-	// application if the image grew into it, so refuse to save in that case.
+	// Sector 5 is 128 KB at 0x08020000. It is reserved for the calibration
+	// record by the board linker script; refuse to erase if the application
+	// image still extends into that sector (protects against a stale board
+	// package / linker script).
 	uint32_t flashEnd = (uint32_t)&_sidata + ((uint32_t)&_edata - (uint32_t)&_sdata);
-	if (flashEnd > (CALIBRATION_SECTOR_START - 4096UL))
+	if (flashEnd > (CALIBRATION_SECTOR_START - 0UL))
 		return false;
 #endif
 
@@ -152,23 +169,29 @@ bool EncoderCalibration::saveToFlash(void)
 	}
 
 	uint32_t alignedBuf[(sizeof(CalibrationData_t) + 3) / 4];
+	memset(alignedBuf, 0xFF, sizeof(alignedBuf));
 	memcpy(alignedBuf, &data, sizeof(CalibrationData_t));
 
 	uint32_t dest = CALIBRATION_FLASH_BASE;
 	uint32_t words = (sizeof(CalibrationData_t) + 3) / 4;
 
+	bool writeOk = true;
 	for (uint32_t i = 0; i < words; i++)
 	{
 		if (!flash_program_word(dest, alignedBuf[i]))
 		{
-			flash_lock();
-			return false;
+			writeOk = false;
+			break;
 		}
 		dest += 4;
 	}
 
 	flash_lock();
-	return true;
+
+	// Read back through the memory-mapped flash window: verifies what was
+	// actually programmed (not only the RAM copy).
+	calibrationReady = writeOk && isCalibrated();
+	return calibrationReady;
 }
 
 bool EncoderCalibration::eraseCalibration(void)
@@ -185,7 +208,10 @@ bool EncoderCalibration::eraseCalibration(void)
 #endif
 
 	flash_lock();
-	calibrationReady = false;
+	if (ok)
+	{
+		calibrationReady = false;
+	}
 	return ok;
 }
 
@@ -202,25 +228,13 @@ void EncoderCalibration::finalizeCalibration(void)
 	data.magic = CALIBRATION_MAGIC;
 	data.tableSize = CALIBRATION_TABLE_SIZE;
 	data.checksum = computeChecksum();
-	calibrationReady = true;
+	// calibrationReady is only set once the record has been saved successfully
+	// (see saveToFlash()).
 }
 
 uint16_t EncoderCalibration::computeChecksum(void)
 {
-	// CRC-16-CCITT over the record excluding the checksum field.
-	const uint8_t *p = (const uint8_t *)&data;
-	uint32_t len = sizeof(CalibrationData_t) - sizeof(data.checksum);
-	uint16_t crc = 0xFFFF;
-	for (uint32_t i = 0; i < len; i++)
-	{
-		crc ^= (uint16_t)p[i] << 8;
-		for (uint8_t b = 0; b < 8; b++)
-		{
-			crc = (crc & 0x8000) ? (uint16_t)((crc << 1) ^ 0x1021)
-								 : (uint16_t)(crc << 1);
-		}
-	}
-	return crc;
+	return crc16Ccitt((const uint8_t *)&data, sizeof(CalibrationData_t) - sizeof(data.checksum));
 }
 
 int32_t EncoderCalibration::linearize(uint16_t rawAngle)

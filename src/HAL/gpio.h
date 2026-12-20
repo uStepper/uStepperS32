@@ -19,6 +19,9 @@ class GPIO
 	void configureSpi(SPI_TypeDef *spiChannel);
 	void configureOutput();
 	void configureInput();
+	/** Fast runtime mode switches (pin must already be configured by configureSpi()). */
+	void setInputModeFast();
+	void setAlternateModeFast();
 	void configureInterrupt(uint32_t pull = LL_GPIO_PULL_UP,
 							uint32_t trigger = LL_EXTI_TRIGGER_RISING,
 							uint32_t prio = NVIC_EncodePriority(NVIC_GetPriorityGrouping(), 0, 0));

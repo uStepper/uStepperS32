@@ -65,8 +65,8 @@ float readFloat(uint16_t startReg) {
 }
 
 void setup() {
-  Serial.begin(9600);
-  Serial2.begin(500000); // RS485 UART
+  Serial.begin(115200); // USB debug
+  Serial2.begin(500000); // RS485 UART (must match the slave example, 500000)
 
   modbus.begin(SLAVE_ID, Serial2);
   delay(1000); // Let everything settle
@@ -79,7 +79,7 @@ void setup() {
   modbus.writeSingleRegister(REG_MODE, 3);          // Relative angle mode
   delay(20);
 
-  writeFloat(REG_MAX_ACCEL, 200.0);    // Acceleration in RPM²
+  writeFloat(REG_MAX_ACCEL, 200.0);    // Acceleration in revolutions/s^2
   writeFloat(REG_MAX_VELOCITY, 120.0);  // Velocity in RPM
   
   Serial.println("Master initialized - starting bounce sequence");

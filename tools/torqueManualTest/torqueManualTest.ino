@@ -16,7 +16,7 @@
  *   w<scale> compensation scale/sign (default 1.0)
  *   g<1..5>  response preset (1 soft ... 5 stiff; default 3)
  *   k<kp>,<kd>,<ki> custom gains (advanced)
- *   t0       release torque (free all coils)
+ *   t0       release torque (zero torque command; coils stay enabled at 0 A)
  *   z        zero position at the current shaft angle
  *   s        status
  *   h        help
@@ -59,6 +59,8 @@ static void printStatus()
   Serial.print(F(" A  limit=")); Serial.print(stepper.torque.getComplianceTorquePct(), 1);
   Serial.print(F(" %"));
   Serial.print(F("  y=")); Serial.print(stepper.torque.getYieldBandDeg(), 2);
+  Serial.print(F("  yEff=")); Serial.print(stepper.getEffectiveYieldBandDeg(), 2);
+  Serial.print(F("  ol=")); Serial.print(stepper.getLoopOverrunCount());
   Serial.print(F("  comp=")); Serial.print(stepper.torque.isCoggingCompEnabled() ? 1 : 0);
   Serial.print(F("  fault=")); Serial.print(stepper.getTorqueFault());
   Serial.print(F("  out=")); Serial.print(stepper.torque.isOutputsEnabled() ? 1 : 0);
@@ -105,7 +107,7 @@ static void handle(char *s)
       Serial.print(F(" ramp=")); Serial.println(ramp);
       break;
     }
-    case 't': stepper.setTorque(0.0f); Serial.println(F("torque released")); break;
+    case 't': stepper.setTorque(0.0f); Serial.println(F("torque released (zero torque command)")); break;
     case 'e':
       stepper.enableTorqueOutputs();
       Serial.println(F("outputs enabled / fault cleared"));
@@ -169,9 +171,9 @@ void setup()
   stepper.setTorqueLimit(100.0f);
   stepper.setComplianceTorque(40.0f);
   stepper.setTorqueYieldBand(2.0f);
-  stepper.setMinCurrent(0.0f);
   // Low bandwidth PI: gentle integral trims friction while the quiet hold
   // band stops all drive near the target, preventing standstill vibration.
+  // NOTE: manual gains use an effective yield band of limit/Kp = 40/6 = 6.67 deg.
   responseLevel = 0;
   stepper.setPositionGains(6.0f, 0.0f, 5.0f);
   stepper.setStictionComp(0.0f, 0.1f, 0.2f);

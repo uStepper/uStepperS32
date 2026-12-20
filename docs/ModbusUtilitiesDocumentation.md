@@ -1,93 +1,199 @@
 # Modbus Register Description for uStepper S32
 
 ## Connection
-On uStepper S32 the Modbus interface is pre-defined to be situated at Serial 2 pins D4 and D5. The interface directly on the uStepper S32 is TTL. An RS485 transciever is required to handle the physical layer in an Modbus RTU setup.
-One option is to use the uStepper S32 WiFi shield, which embeds an RS485 interface and can be programmed to use this interface with the uStepper S32.
 
-Details on this can be found here: [uStepper S32 WiFi Shield](https://github.com/uStepper/uStepperS32WiFiShield)
+On uStepper S32 the Modbus interface is predefined to Serial2 (pins D4/D5, PA2/PA3,
+3.3 V TTL). An RS-485 transceiver is required to run a real Modbus RTU bus; the
+uStepper S32 WiFi Shield embeds one and connects the ESP32-C3 UART to the S32
+Serial2 pins. The library can also be pointed at another `Stream` (for example
+USB CDC `Serial` or Serial6) with the optional `port` argument:
+
+```cpp
+stepper.modbus.modbusEnable(&stepper, 1, 500000);            // Serial2 (default)
+stepper.modbus.modbusEnable(&stepper, 1, 115200, &Serial);   // custom Stream*
+```
+
+When a custom port is passed the sketch must call `port.begin(baud)` itself.
+`modbusEnable()` configures the inter-frame timeout for the selected baud rate.
+**The baud rate must match the Modbus master**: the uStepper WiFi Shield ESPHome
+example (`examples/ESPHome/ustepper.yaml`) uses **500000** baud, which is also the
+rate used by the Modbus slave examples.
 
 ## Communication Parameters
-- **Protocol**: Modbus RTU
-- **Baud Rate**: Configurable (default: 9600 bps)
+
+- **Protocol**: Modbus RTU (slave)
+- **Baud Rate**: configurable, default in examples **500000** (must match master)
 - **Data Bits**: 8
 - **Parity**: None
 - **Stop Bits**: 1
-- **Slave ID**: Configurable (default: 1)
+- **Slave ID**: configurable (set in `modbusEnable()`, examples use 1)
+- **Function codes**: 03 (Read Holding Registers), 06 (Write Single Register),
+  16 (Write Multiple Registers)
 
----
+## Data Encoding
 
-## Sensor/Info Registers
+- **32-bit floats** are stored in two consecutive 16-bit holding registers in
+  **little-endian word order**: the **low word is at the lower address**, the
+  **high word at address + 1**. In ESPHome this is `value_type: FP32_R`.
+  Example: Target Angle at registers 8 and 9: register 8 = low 16 bits,
+  register 9 = high 16 bits.
+- Integer values are stored in a single 16-bit holding register.
+- Float values are validated (NaN/Inf and out-of-range values are ignored).
+- **Configuration registers are applied only when their value changes** (write a
+  new value once). A plain slave sketch therefore runs with its `setup()`
+  defaults until a master writes something. On `modbusEnable()` the profile
+  registers are initialised from the controller state (compliance/torque limits,
+  yield band, response preset, position gains, hold band, outputs enable, max
+  acceleration/velocity and run current). Writing manual gains 37/39/41 clears
+  the response preset (register 36 becomes 0).
 
-| Name            | Address   | Scale | Unit      | Description                                      |
-|------------------|-----------|-------|-----------|--------------------------------------------------|
-| Encoder Angle    | 0 and 1   | 1.0   | Degrees   | 32-bit float. Range: 0.0° to 360.0°.            |
-| Driver RPM       | 2 and 3   | 1.0   | RPM       | 32-bit float.                                   |
-| Encoder RPM      | 4 and 5   | 1.0   | RPM       | 32-bit float.                                   |
-| Motor State      | 6         | 1     | None      | 0 = Stopped, 1 = Running.                       |
-| Stall Status     | 7         | 1     | None      | 0 = Not stalled, 1 = Stalled.                   |
+## Sensor / Status Registers (read)
 
----
+| Name | Address | Format | Unit | Description |
+|---|---|---|---|---|
+| Encoder Angle | 0 and 1 | float32 | Degrees | Cumulative angle moved (multi-turn, signed, not wrapped to 0..360). |
+| Driver RPM | 2 and 3 | float32 | RPM | Driver velocity (sign = direction). Updated at 50 Hz. |
+| Encoder RPM | 4 and 5 | float32 | RPM | Encoder velocity estimate (sign = direction). |
+| Motor State | 6 | uint16 | - | **0 = target position reached, 1 = moving / not reached** (`getMotorState(POSITION_REACHED)`). Updated at 50 Hz. |
+| Stall Status | 7 | uint16 | - | 1 = stalled (only meaningful when StallGuard is enabled by the sketch; otherwise 0). Updated at 50 Hz. |
 
-## Command Registers
+## Command / Configuration Registers
 
-| Name                | Address   | Scale | Unit      | Description                                      |
-|---------------------|-----------|-------|-----------|--------------------------------------------------|
-| Target Angle        | 8 and 9   | 1.0   | Degrees   | 32-bit float. Used in `moveToAngle` mode.       |
-| Target RPM          | 10 and 11 | 1.0   | RPM       | 32-bit float. Used in `setRPM` mode.            |
-| Steps to Move       | 12 and 13 | 1.0   | Steps     | 32-bit float. Used in `moveSteps` mode.         |
-| Relative Angle      | 14 and 15 | 1.0   | Degrees   | 32-bit float. Used in `moveAngle` mode.         |
-| Brake Mode          | 16        | 1     | None      | 0 = HARD (immediate stop), 1 = SOFT (gradual stop), 2 = FREEWHEEL (motor spins freely), 3 = BRAKE (active braking). |
-| Operation Mode      | 17        | 1     | None      | 0 = moveToAngle, 1 = setRPM, 2 = moveSteps, 3 = moveAngle. |
-| Max Acceleration    | 18 and 19 | 1.0   | RPM/s     | 32-bit float. Rrecommended range: 0 RPM/s to 330 RPM/s.    |
-| Max Velocity        | 20 and 21 | 1.0   | RPM       | 32-bit float. Recommended range: 0 RPM to 1000 RPM.      |
-| Loop Mode           | 22        | 1     | None      | 0 = Disabled, 1 = Enabled.                      |
-| Closed Loop Mode    | 22        | 1     | None      | 0 = Disabled (open-loop control), 1 = Enabled (closed-loop control). |
-| Running Current     | 24 and 25 | 1.0   | Percent   | 32-bit float. Range: 0% to 100% of 2.0 A.       |
+| Name | Address | Format | Unit | Description |
+|---|---|---|---|---|
+| Target Angle / Compliant Position | 8 and 9 | float32 | Degrees | Absolute target for **Operation Mode 0**. In TORQUE mode this is the **compliant position reference** (`setPosition`). In NORMAL/CLOSEDLOOP it is a one-shot absolute move (triggered when the value changes); entering absolute-angle mode or switching loop modes preloads the current angle so the motor does not jump. |
+| Target RPM | 10 and 11 | float32 | RPM | Target speed for **Operation Mode 1** (`setRPM`, default 0). In compliant position loop mode it commands a velocity reference through the position loop (limited by max velocity and compliance torque); ignored in direct-torque loop mode. |
+| Steps to Move | 12 and 13 | float32 | Microsteps | Relative move for **Operation Mode 2** (`moveSteps`), in the configured microstepping resolution (default 256). Register pair is cleared when the move completes or times out (10 s). |
+| Relative Angle | 14 and 15 | float32 | Degrees | Relative move for **Operation Mode 3** (`moveAngle`). Register pair is cleared when the move completes or times out (10 s). |
+| Brake Mode | 16 | uint16 | - | 0 = freewheel brake (no standstill current), 1 = cool brake (low-side short), 2 = hard brake, 3 = compliant stop/hold (`COMPLIANTBRAKE`: stop and hold the current position with the compliant position loop; TORQUE-calibrated firmware only, falls back to a hard stop otherwise). Values > 3 are ignored. In TORQUE mode 0 freewheels the torque outputs and 3 performs the compliant stop; 1 and 2 remain standard-driver-only. |
+| Operation Mode | 17 | uint16 | - | 0 = absolute angle / compliant position, 1 = speed (`setRPM`), 2 = relative steps (`moveSteps`, legacy), 3 = relative angle (`moveAngle`), 4 = direct torque (legacy alias for Loop Mode 3); `0xFFFF` = no motion command. **Default 0.** Values > 4 are ignored. Writing the command registers while in another mode and then selecting mode 2/3 executes that ready command. |
+| Max Acceleration | 18 and 19 | float32 | Revolutions/s^2 | Converted internally to `fullsteps/s^2` using the configured full steps/rev (`value * fullSteps`). Matches the ESPHome entity `Max acceleration Rev/s^2`. Examples request **100 rev/s^2**; the TMC5130 AMAX register is 16-bit, so the actual limit depends on microstepping (about 58 rev/s^2 for a 200-step motor at 256 microsteps, 116 rev/s^2 at 128). Values above the register limit are clamped. |
+| Max Velocity | 20 and 21 | float32 | RPM | Converted internally to `fullsteps/s` using the configured full steps/rev. Applies to position moves and limits compliant velocity mode. Examples default to **500 RPM**. |
+| Loop Mode | 22 | uint16 | - | Unified loop mode: **0 = open loop** (`NORMAL`), **1 = closed loop** (`CLOSEDLOOP`, legacy encoder feedback), **2 = compliant position** (TORQUE position loop), **3 = direct torque** (TORQUE torque-only). Applied on change; mirrors the active loop mode. Switching between 0/1 and 2/3 works at runtime on a TORQUE-calibrated sketch (`ModbusSlaveCompliantPosition`); on a NORMAL-only sketch 2/3 are rejected and the register reverts to 0/1. Ignored/fixed in DROPIN. |
+| Compliant Stop Command | 23 | uint16 | - | Write non-zero to call `stopCompliant()`: stop the current motion and hold the current shaft position with the compliant position loop (compliance/global torque limits still apply). Switches Operation Mode 17 to 0 and preloads target 8/9 with the held position so an old speed/relative/direct-torque command cannot resume. Auto-clears to 0. On a non-TORQUE sketch it falls back to `stop(HARD)`. |
+| Running Current | 24 | uint16 | Percent | 0..100 % of the driver current scale (applied on change). Ignored in TORQUE mode (the torque controller owns the current scaling). |
+| Reserved | 25..29 | uint16 | - | Reserved. |
 
----
+### Compliant Position / Torque Profile (TORQUE mode firmware)
 
-## Notes
-1. **Data Encoding**: 
-   - 32-bit floating-point values are stored in two consecutive 16-bit holding registers. The high part is stored in the first register, and the low part is stored in the second register.
-   - Integer values are stored in a single 16-bit holding register.
+These registers extend the profile for a firmware sketch that calls
+`setup(TORQUE, fullSteps)` (see `examples/03_Applications/ModbusSlaveCompliantPosition`).
+Writes are ignored in non-TORQUE modes. 32-bit floats use low word first
+(ESPHome `FP32_R`).
 
-2. **Running Current**:
-   - The running current is stored in registers 24 and 25 as a 32-bit float.
-   - **Range**: 0% to 100% of the maximum current (2.0 A).
-   - **Unit**: Percent (%). For example, 50% corresponds to 1.0 A.
+| Name | Address | Format | Unit | Description |
+|---|---|---|---|---|
+| Compliance Torque Limit | 30 and 31 | float32 | % rated torque | Maximum counter-torque of the position policy (`setComplianceTorque`, 0..100). |
+| Global Torque Limit | 32 and 33 | float32 | % rated torque | Global safety torque cap (`setTorqueLimit`, 0..100). |
+| Yield Band | 34 and 35 | float32 | Degrees | Configured spring transition width (`setTorqueYieldBand`). The effective band may be wider for stability; read registers 60/61. |
+| Response Preset | 36 | uint16 | - | 1 (soft) .. 5 (stiff) position response preset (`setResponse`); 0 = manual/default (writing manual gains 37/39/41 clears the preset). |
+| Position Kp | 37 and 38 | float32 | %/deg | Manual position loop proportional gain. |
+| Position Kd | 39 and 40 | float32 | %/(deg/s) | Manual position loop derivative gain. |
+| Position Ki | 41 and 42 | float32 | %/(deg·s) | Manual position loop integral gain. Writing any of registers 37..42 applies `setPositionGains(Kp, Kd, Ki)` with the current values of all three. |
+| Hold Band Enter | 43 and 44 | float32 | Degrees | Quiet hold band entry (0..2 deg); initialised from the calibrated default. |
+| Hold Band Exit | 45 and 46 | float32 | Degrees | Quiet hold band exit (must be >= enter). |
+| Direct Torque Command | 47 and 48 | float32 | % rated torque | Torque-only command (-100..100) used by **Loop Mode 3** (direct torque); legacy Operation Mode 4 is accepted as an alias while the loop request is compliant. |
+| Zero Position Command | 49 | uint16 | - | Write 1 (any non-zero) to call `zeroPosition()`; auto-clears to 0. |
+| Torque Outputs Enable | 50 | uint16 | - | 0 = freewheel / high-Z (`freewheelTorque`), non-zero = outputs enabled (`enableTorqueOutputs`). Mirrors the actual output state (a fault trip sets it to 0). |
+| Clear Fault Command | 51 | uint16 | - | Write 1 (any non-zero) to clear latched torque fault flags; auto-clears to 0. |
+| Torque Position | 52 and 53 | float32 | Degrees | Actual position in the torque controller frame (`getPositionDeg`). Positive targets increase this coordinate; after switching from open/closed loop the target is preloaded to the current position in this frame. |
+| Torque Command | 54 and 55 | float32 | % rated torque | Net commanded torque (`getTorque`, excludes cogging compensation). |
+| Coil Current | 56 and 57 | float32 | A RMS | Actual coil current corresponding to the applied vector (`getCurrentA`). |
+| Full-Scale Current | 58 and 59 | float32 | A RMS | Driver full-scale current at the configured IRUN/IHOLD (`getFullScaleCurrentA`). |
+| Effective Yield Band | 60 and 61 | float32 | Degrees | Effective yield band after the stability cap (`getEffectiveYieldBandDeg`). |
+| Target Error | 62 and 63 | float32 | Degrees | Target minus actual position. |
+| Position Velocity | 64 and 65 | float32 | deg/s | Observer velocity estimate. |
+| Torque Status | 66 | uint16 | bitfield | bit0 torque ready, bit1 outputs enabled, bit2 position mode, bit3 current saturated, bit4 overtemperature pre-warning, bits 8..15 torque fault bits. |
+| Torque Faults | 67 | uint16 | bitfield | Torque fault bits (`getTorqueFault`: bit1 encoder, bit2 driver short/overtemp, bit4 otpw warning, bit8 runaway). |
+| Loop Overruns | 68 | uint16 | count | Missed 5 kHz torque-loop ticks (`getLoopOverrunCount`, saturating). |
+| Calibration Fault | 69 | uint16 | code | Electrical calibration failure reason (`getElectricalCalibrationFault`, 0 = OK, 1 encoder read, 2 did not settle on opposite sides, 3 did not move enough, 4 asymmetric). Reported on a failed boot calibration too (torque status bit0 = 0). |
 
-3. **Operation Modes**:
-   - `moveToAngle` (Mode 0): Moves the motor to a specific angle. The target angle is stored in registers 8 and 9.
-   - `setRPM` (Mode 1): Sets the motor's RPM. The target RPM is stored in registers 10 and 11.
-   - `moveSteps` (Mode 2): Moves the motor a specific number of steps. The step count is stored in registers 12 and 13.
-   - `moveAngle` (Mode 3): Moves the motor by a relative angle. The relative angle is stored in registers 14 and 15.
+## Loop Modes, Operation Modes and Motion Commands
 
-4. **Closed Loop Mode**:
-   - Closed loop mode is stored in register 22.
-   - **Modes**:
-     - 0 = Disabled: The motor operates in open-loop control.
-     - 1 = Enabled: The motor operates in closed-loop control, using feedback from the encoder to adjust its position or speed.
+Loop Mode (register 22) selects the control loop: open loop, closed loop,
+compliant position or direct torque. Operation Mode (register 17) selects the
+motion command: absolute angle, speed or relative angle (plus legacy relative
+steps and direct-torque alias).
 
-5. **Max Velocity and Acceleration**:
-   - Maximum velocity is stored in registers 20 and 21 as a 32-bit float.
-   - Maximum acceleration is stored in registers 18 and 19 as a 32-bit float.
-   - **Units**: Velocity is in RPM, and acceleration is in RPM/s.
+### Operation Modes (register 17)
 
-6. **Encoder Angle**:
-   - The encoder angle is stored in registers 0 and 1 as a 32-bit float.
-   - **Range**: 0.0° to 360.0° (wraps around after 360°).
-   - **Unit**: Degrees (°).
+- **Mode 0 (absolute angle / compliant position)**: in TORQUE compliant loop
+  mode registers 8/9 are the compliant position reference (`setPosition`,
+  continuous). In open/closed loop modes it is a one-shot absolute move:
+  entering the mode or switching loop modes preloads the target with the
+  current angle, and a changed value in registers 8/9 executes one move.
+- **Mode 1 (speed / `setRPM`)**: in open/closed loop commands the driver RPM
+  directly; in compliant loop mode it commands a velocity reference through the
+  torque position loop (clamped by Max Velocity and torque compliance); ignored
+  in direct-torque loop mode.
+- **Mode 2 (relative steps / legacy)**: command mode. A new command is one write
+  of registers 12/13; it executes once. Completion/timeout clears the register
+  pair and re-arms the command detection. Not exposed in the default ESPHome UI.
+- **Mode 3 (relative angle / `moveAngle`)**: command mode, same handshake as
+  Mode 2 (registers 14/15). Repeating the same value is accepted after
+  completion.
+- **Mode 4 (direct torque legacy alias)**: while the requested loop mode is
+  compliant, selecting Mode 4 maps the loop mode to direct torque (register 22
+  mirrors 3); switching back to Mode 0 restores compliant position.
 
-7. **Brake Modes**:
-   - Brake mode is stored in register 16.
-   - **Modes**:
-     - 0 = HARD (immediate stop).
-     - 1 = SOFT (gradual stop).
-     - 2 = FREEWHEEL (motor spins freely).
-     - 3 = BRAKE (active braking).
+### Loop Modes (register 22)
 
-8. **Initialization**:
-   - Use the `modbusEnable` function to initialize Modbus communication with the desired baud rate and slave ID.
+- **0 Open loop (`NORMAL`)**: standard step/direction driver, open-loop.
+- **1 Closed loop (`CLOSEDLOOP`)**: legacy encoder PID closed-loop.
+- **2 Compliant (`TORQUE` position)**: encoder-based torque controller holding
+  the position reference compliantly.
+- **3 Direct torque (`TORQUE` torque-only)**: registers 47/48 directly command
+  torque; Operation Mode 17 is ignored while in this loop mode.
 
-9. **Register Updates**:
-   - Registers 0–7 are updated dynamically based on the motor's state, encoder readings, and stall status.
+Switching 0/1 <-> 2/3 at runtime is supported when the sketch booted in TORQUE
+mode and calibrated successfully (for example
+`examples/03_Applications/ModbusSlaveCompliantPosition`). The open/closed-loop
+shaft direction is derived from the electrical calibration sign
+(`TorqueController::getElectroSign()`), so no probe movement is made at the
+switch. The encoder angle coordinate is re-aligned to the torque position
+reference on the switch (including after a `zeroPosition()` command) and the
+optional flash encoder-linearization table is not loaded, keeping the raw
+encoder coordinate consistent across loop modes. On a NORMAL-only sketch
+(`examples/03_Applications/ModbusSlave`) loop modes 2/3 are rejected and
+register 22 reverts to 0/1.
+
+## Mode-specific Notes
+
+- **DROPIN mode**: motion commands and Loop Mode writes are ignored; DROPIN is
+  controlled by the external STEP/DIR pins.
+- **TORQUE loop modes**: modes 0, 2, 3 route to the torque controller position
+  reference (`setPositionDeg`, `moveSteps`, `moveAngle`) and mode 1 to the
+  compliant velocity reference; direct torque loop mode uses registers 47/48.
+  Writing brake mode 0 freewheels the outputs and brake mode 3 performs a
+  compliant stop/hold (same action as register 23); brake modes 1/2 and
+  running-current writes remain ignored because IHOLD/IRUN and the
+  direct-current vector are owned by the torque controller.
+- **Compliant stop/hold**: `stopCompliant()` (also `setBrakeMode(COMPLIANTBRAKE)`
+  or Modbus registers 16 = 3 / 23) leaves the drive in Compliant loop mode,
+  clears any velocity or direct-torque command, and sets the compliant position
+  target to the current shaft position. The shaft therefore resists external
+  torque up to the compliance/global torque limit and yields above it, unlike
+  `freewheelTorque()` (no torque) or `stop(HARD)` (full driver standstill
+  current). If torque mode is not calibrated it falls back to `stop(HARD)`;
+  a latched protection trip (encoder/driver/runaway fault) is not silently
+  re-armed; clear the fault and enable outputs explicitly.
+- **CLOSEDLOOP mode**: `checkOrientation()` aligns the motor direction with the
+  encoder in the standard sketch; when switching from torque mode the direction
+  is derived from the electrical calibration sign automatically.
+- `modbusEnable()` clears all registers to 0 except where initialised from the
+  running configuration (Operation Mode 17 = 0, loop mode from the active
+  controller, torque profile registers from the controller configuration, max
+  velocity/acceleration and run current from the sketch settings).
+
+## Examples
+
+- `examples/03_Applications/ModbusSlave` - standard NORMAL-mode slave (500000 baud); open/closed loop only, 128 microsteps so the 100 rev/s^2 default fits TMC AMAX. Defaults: max velocity 500 RPM, max acceleration 100 rev/s^2.
+- `examples/03_Applications/ModbusSlaveCompliantPosition` - TORQUE-mode
+  compliant-position slave (500000 baud) with runtime switching between open,
+  closed, compliant and direct torque loop modes; defaults: max velocity
+  500 RPM, max acceleration 100 rev/s^2 (TORQUE control is independent of microstepping; default 256).
+- `examples/03_Applications/ModbusMasterBounce` — Modbus master using the
+  `ModbusMaster` library (500000 baud)
+- `uStepperS32WiFiShield/examples/ESPHome/ustepper.yaml` — ESPHome / Home
+  Assistant configuration covering both the standard entities and the
+  compliant-position profile.

@@ -29,8 +29,8 @@
 #define MAXPOS 90
 
 UstepperS32 stepper;
-uint16_t deltaTime = 0;
-uint16_t time1 = 0;
+uint32_t deltaTime = 0;
+uint32_t time1 = 0;
 uint16_t lowVal = 2000;// Ususally 1000us - Is set to 2000 for RC range calibarion procedure
 uint16_t highVal = 0;// Usually 2000us - Is set to 0 for RC range calibration procedure
 bool RCinit = 0;// If you do not wish to do RC calibration procedure, set the above two values to 1000 and 2000 respectively (or your own min/max servo pulse widths) and set RCinit = 1;

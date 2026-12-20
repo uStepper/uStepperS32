@@ -52,6 +52,9 @@ static void printStatus()
   Serial.print(F(" comp=")); Serial.print(stepper.torque.getCompTorquePercent(), 3);
   Serial.print(F(" raw=")); Serial.print(raw);
   Serial.print(F(" elec=")); Serial.print(stepper.torque.getElectricalAngleDeg(), 2);
+  Serial.print(F(" sat=")); Serial.print(stepper.isCurrentSaturated() ? 1 : 0);
+  Serial.print(F(" yEff=")); Serial.print(stepper.getEffectiveYieldBandDeg(), 2);
+  Serial.print(F(" ovr=")); Serial.print(stepper.getLoopOverrunCount());
   Serial.print(F(" loop=")); Serial.print(stepper.getLoopTimeUs());
   Serial.print(F(" maxloop=")); Serial.print(stepper.torque.getMaxLoopTimeUs());
   Serial.print(F(" compValid=")); Serial.print(stepper.torque.isCoggingReady() ? 1 : 0);
@@ -128,7 +131,6 @@ static void handleLine(char *s)
       stepper.setTorqueLimit(100.0f);
       stepper.setComplianceTorque(40.0f);
       stepper.setTorqueYieldBand(2.0f);
-      stepper.setMinCurrent(0.0f);
       stepper.torque.clearDetentTable();
       stepper.setCoggingComp(false);
       stepper.zeroPosition();
