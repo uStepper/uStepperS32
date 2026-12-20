@@ -225,14 +225,6 @@ and friction of the second motor can exceed the 40 % calibration torque at
 some shaft angles (reason 2/3); free the second motor or rotate the shaft a
 little and reset.
 
-## Validation note
-
-The measured numbers in `docs/TORQUE_CONTROL_VALIDATION.md` were collected with
-the 1.3.1 firmware, whose torque current scale assumed 2.5 A full scale. The
-percent-of-rated values in that report must be re-measured after the current
-scaling correction (100 % now equals the motor rated current, limited by the
-1.48 A hardware full scale).
-
 ## Build and upload
 
 Upload a single-motor example such as `examples/02_Control/CompliantPosition`

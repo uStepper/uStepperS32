@@ -37,6 +37,8 @@ position-control designs use `CompliantPosition` and `TORQUE` mode.
 
 Torque control documentation: [`docs/TORQUE_CONTROL.md`](docs/TORQUE_CONTROL.md).
 
+Implementation and verification summary: [`docs/WORK_SUMMARY.md`](docs/WORK_SUMMARY.md).
+
 ## How to program
 
 **Follow this after completing the installation section further down.**
