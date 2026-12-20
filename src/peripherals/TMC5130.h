@@ -11,12 +11,6 @@
 
 #define DRIVERCLOCKFREQ 10000000.0 /**< MCU Clock frequency */
 
-enum TMC5130OperationModes
-{
-	stepDir = 0,
-	spi
-};
-
 class TMC5130
 {
 	friend class UstepperS32;
@@ -28,8 +22,21 @@ class TMC5130
 		 *
 		 *				This function initiates all the registers of the motor driver.
 		 *
+		 * @param[in]	microstepsPerFullStep - microstep resolution (1..256, power of two)
 		 */
-	void init();
+	void init(uint16_t microstepsPerFullStep = 256);
+	/**
+		 * @brief		Change the microstep resolution (CHOPCONF.MRES).
+		 *
+		 *				The driver must already be initialised. Other CHOPCONF
+		 *				settings are preserved.
+		 *
+		 * @param[in]	microstepsPerFullStep - 1, 2, 4, 8, 16, 32, 64, 128 or 256
+		 * @return		true if applied, false for an unsupported resolution
+		 */
+	bool setMicrostepping(uint16_t microstepsPerFullStep);
+	/** @brief Get the configured microsteps per full step. */
+	uint16_t getMicrostepping(void) const { return microSteps; }
 	/**
 		 * @brief		Set the motor position
 		 *
@@ -78,6 +85,9 @@ class TMC5130
 		 * @param[in]	current - sets the current to use during standstill in percent (0-100)
 		 */
 	void setHoldCurrent(uint8_t current);
+
+	/** @brief Get the configured run-current code (0..31). */
+	uint8_t getCurrentCode(void) const { return current; }
 
 	/**
 		 * @brief		Set motor driver direction
@@ -129,13 +139,7 @@ class TMC5130
 	/**
 		 * @brief		Write a register of the motor driver
 		 *
-		 *				This function is used to write a value into
-		 *				a register in the TMC5130 motor driver. Please
-		 *				refer to datasheet for details.
-		 *				
-		 *				When using this function you are on your own and expect you know what you are doing !
-		 *
-		 * @return 		Return data associated with last SPI command
+		 * @return 		Always 0 (the SPI reply of a write carries the previous read data).
 		 *
 		 * @param[in]	address - Register to write
 		 *
@@ -145,10 +149,6 @@ class TMC5130
 
 	/**
 		 * @brief		Reads a register from the motor driver
-		 *
-		 *				This function is used to read the content of
-		 *				a register in the TMC5130 motor driver. Please
-		 *				refer to datasheet for details.
 		 *
 		 * @return 		Return data of the read register
 		 *
@@ -161,24 +161,14 @@ class TMC5130
 		 */
 	uint16_t getStallValue(void);
 
+	/** True when the last SPI register access completed without timeout. */
+	bool wasLastSpiOk(void) const { return lastSpiOk; }
+
 	/** target position in microsteps*/
 	volatile int32_t xTarget = 0;
 
 	/** current position in microsteps*/
 	volatile int32_t xActual = 0;
-
-	void setRPM(float rpm);
-
-	/**
-	 * @brief		Configure the driver for STEP/DIR torque control mode.
-	 *
-	 *				Enables SD_MODE while keeping SPI mode, selects SpreadCycle,
-	 *				sets the step input microstep resolution (MRES), disables
-	 *				CoolStep/StallGuard and MicroPlyer interpolation.
-	 *
-	 * @param[in]	mres - microstep resolution code (0 = 256, 4 = 16, ...)
-	 */
-	void configureStepDir(uint8_t mres = 4);
 
 	/**
 	 * @brief		Set run and hold current to the same IRUN level (0..31).
@@ -243,8 +233,6 @@ class TMC5130
 		 */
 	void updateCurrent(void);
 
-	void setOperationMode(uint8_t mode);
-
 	/**
 		 * @brief		Set motor driver to position mode or velocity mode
 		 *
@@ -270,9 +258,7 @@ class TMC5130
 	GPIO enablePin;
 	GPIO sdPin;
 	GPIO spiPin;
-	GPIO stepPin;
-	GPIO dirPin;
-	/** Default acceleration profile for positioning mode */
+	/** Cached ramp values to avoid redundant SPI writes. */
 	uint32_t VSTART = 0;
 	uint32_t V1 = 0;
 	uint32_t VMAX = 200000;
@@ -281,12 +267,17 @@ class TMC5130
 	uint16_t AMAX = 100;
 	uint16_t DMAX = 600;
 	uint16_t D1 = 600;
+	uint8_t currentRampMode = 0xFF;
+	uint8_t currentPwmConf = 0;
 	
 	uint8_t status;
 	uint32_t lastReadValue;
+	bool lastSpiOk = true;
 	uint8_t current = 16;
 	uint8_t holdCurrent = 0;
 	uint8_t holdDelay = 0;
+	/** Selected microstep resolution; 256 = MRES 0. */
+	uint16_t microSteps = 256;
 	/** STOP, VELOCITY, POSITION*/
 	uint8_t mode = DRIVER_STOP;
 	Semaphore semaphore;

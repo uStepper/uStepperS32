@@ -14,12 +14,16 @@
 
 UstepperS32 stepper;
 
-#define FULL_STEPS_PER_REV 200
-#define MOVE_DEGREES       90.0f
+#define FULL_STEPS_PER_REV       200
+#define MICROSTEPS_PER_FULL_STEP 64
+#define MOVE_DEGREES             90.0f
 
 void setup()
 {
   Serial.begin(115200);
+
+  // Optional: 1, 2, 4, 8, 16, 32, 64, 128 or 256 microsteps/full step.
+  stepper.setMicrostepping(MICROSTEPS_PER_FULL_STEP);
 
   // NORMAL mode uses the TMC5130 step/dir motion controller.
   stepper.setup(NORMAL, FULL_STEPS_PER_REV);

@@ -7,9 +7,8 @@ void mainTimerCallback()
 		return;
 	}
 
-	if (!ptr->encoder.semaphore.isLocked())
+	if (ptr->encoder.sample())
 	{
-		ptr->encoder.sample();
 		if (ptr->mode == CLOSEDLOOP)
 		{
 			callbacks._closedLoopCallback();

@@ -47,7 +47,7 @@ void setup(){
 void loop() {
   float railLength;
 
-  stepper.moveToEnd(CW, rpm, STALLSENSITIVITY);      //Reset to CW endpoint
+  railLength = stepper.moveToEnd(CW, rpm, STALLSENSITIVITY);      //Reset to CW endpoint
   Serial.println(railLength*MMPRDEG);//find end positions and read out the recorded end position
   railLength = stepper.moveToEnd(CCW, rpm, STALLSENSITIVITY);    //Go to CCW end
   Serial.println(railLength*MMPRDEG);//find end positions and read out the recorded end position

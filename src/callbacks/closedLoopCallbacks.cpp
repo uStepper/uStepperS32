@@ -4,6 +4,10 @@ void closedLoopCallback()
 	if (!ptr->driver.semaphore.isLocked()){
 		int32_t stepsMoved = ptr->driver.getPosition();
 		int32_t stepsMeasured = ENCODERRAWTOSTEPS(ptr->microSteps, ptr->fullSteps)*ptr->encoder.getAngleMovedRaw();
+		if (ptr->closedLoopMeasuredInvert)
+		{
+			stepsMeasured = -stepsMeasured;
+		}
 	
 		if (!ptr->pidDisabled)
 		{

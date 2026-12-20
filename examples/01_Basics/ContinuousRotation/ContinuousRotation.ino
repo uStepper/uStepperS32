@@ -14,12 +14,16 @@
 
 UstepperS32 stepper;
 
-#define FULL_STEPS_PER_REV 200
-#define RUN_RPM            -100.0f   // negative reverses direction
+#define FULL_STEPS_PER_REV       200
+#define MICROSTEPS_PER_FULL_STEP 64
+#define RUN_RPM                  -100.0f   // negative reverses direction
 
 void setup()
 {
   Serial.begin(115200);
+
+  // Optional microstepping resolution (default is 256).
+  stepper.setMicrostepping(MICROSTEPS_PER_FULL_STEP);
 
   stepper.setup(NORMAL, FULL_STEPS_PER_REV);
   stepper.setRPM(RUN_RPM);
