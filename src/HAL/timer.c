@@ -46,6 +46,11 @@ void mainTimerPause()
 
 void mainTimerStart()
 {
+	// Starting/restarting the control timer: discard any stale update flag or
+	// pending TIM4 IRQ left over from the previous frequency/mode so the first
+	// torque-loop tick after a runtime loop-mode switch is timed cleanly.
+	LL_TIM_ClearFlag_UPDATE(TIM4);
+	NVIC_ClearPendingIRQ(TIM4_IRQn);
 	TIM4->CNT = 0;
 	TIM4->CR1 |= 0x0001;
 }

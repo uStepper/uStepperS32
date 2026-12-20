@@ -287,6 +287,14 @@ float TLE5012B::getAngle()
 	return CONVERTENCODERRAWTOANGLE(this->angle);
 }
 
+void TLE5012B::setAngleMoved(float degrees)
+{
+	if (degrees != degrees)
+		degrees = 0.0f;
+	this->angleMoved = (int32_t)lroundf(degrees * (32768.0f / 360.0f));
+	this->velocityEstimator.reset((float)this->angleMoved);
+}
+
 void TLE5012B::setHome(float initialAngle)
 {
 	uint8_t wasRunning = mainTimerIsRunning();

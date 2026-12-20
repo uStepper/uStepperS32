@@ -186,8 +186,10 @@ uStepper WiFi Shield ESPHome integration (`ustepper.yaml`):
   (`setTorque`); Operation Mode 17 is ignored in this loop mode.
 - Loop Mode 1 (Closed loop) / 0 (Open loop): standard motion modes 0..3. The
   sketch is TORQUE-calibrated at boot, so all four loop modes can be switched at
-  runtime from Modbus/ESPHome (the first switch to open/closed loop performs a
-  one-time ~1.8 degree out-and-back direction probe).
+  runtime from Modbus/ESPHome. The open/closed-loop direction comes from the
+  electrical calibration sign (no mechanical probe); the angle coordinate is
+  re-aligned to the torque position reference on each switch, including after
+  `zeroPosition()`.
 - Operation Mode 1 (Speed): in compliant loop mode commands a velocity
   reference through the position loop; in open/closed loop commands driver RPM.
 - Registers 30..51 configure compliance torque limit, global torque limit,
@@ -203,7 +205,12 @@ The ESPHome integration hides the manual gain registers 37/39/41; they
 remain available on the Modbus register map for advanced tuning.
 Keep the shaft free and stationary during reset so the boot electrical-angle
 calibration succeeds; if it fails the sketch keeps answering Modbus and the
-fault is visible in status register 66 bit0 and calibration fault register 69.
+actual failure reason is visible in status register 66 bit0 and calibration
+fault register 69 (1 encoder read, 2 did not settle on opposite sides, 3 did not
+move enough, 4 asymmetric). On a back-to-back coupled rig the combined detent
+and friction of the second motor can exceed the 40 % calibration torque at
+some shaft angles (reason 2/3); free the second motor or rotate the shaft a
+little and reset.
 
 ## Validation note
 

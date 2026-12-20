@@ -106,7 +106,7 @@ Writes are ignored in non-TORQUE modes. 32-bit floats use low word first
 | Torque Status | 66 | uint16 | bitfield | bit0 torque ready, bit1 outputs enabled, bit2 position mode, bit3 current saturated, bit4 overtemperature pre-warning, bits 8..15 torque fault bits. |
 | Torque Faults | 67 | uint16 | bitfield | Torque fault bits (`getTorqueFault`: bit1 encoder, bit2 driver short/overtemp, bit4 otpw warning, bit8 runaway). |
 | Loop Overruns | 68 | uint16 | count | Missed 5 kHz torque-loop ticks (`getLoopOverrunCount`, saturating). |
-| Calibration Fault | 69 | uint16 | code | Electrical calibration failure reason (`getElectricalCalibrationFault`, 0 = OK, 1..4 = reason). |
+| Calibration Fault | 69 | uint16 | code | Electrical calibration failure reason (`getElectricalCalibrationFault`, 0 = OK, 1 encoder read, 2 did not settle on opposite sides, 3 did not move enough, 4 asymmetric). Reported on a failed boot calibration too (torque status bit0 = 0). |
 
 ## Loop Modes, Operation Modes and Motion Commands
 
@@ -147,11 +147,15 @@ steps and direct-torque alias).
 
 Switching 0/1 <-> 2/3 at runtime is supported when the sketch booted in TORQUE
 mode and calibrated successfully (for example
-`examples/03_Applications/ModbusSlaveCompliantPosition`). The first switch from
-torque to open/closed loop performs a one-time tiny shaft-direction probe
-(~1.8 degrees out and back) so positive commands keep the same physical sense
-in every loop mode. On a NORMAL-only sketch (`examples/03_Applications/ModbusSlave`)
-loop modes 2/3 are rejected and register 22 reverts to 0/1.
+`examples/03_Applications/ModbusSlaveCompliantPosition`). The open/closed-loop
+shaft direction is derived from the electrical calibration sign
+(`TorqueController::getElectroSign()`), so no probe movement is made at the
+switch. The encoder angle coordinate is re-aligned to the torque position
+reference on the switch (including after a `zeroPosition()` command) and the
+optional flash encoder-linearization table is not loaded, keeping the raw
+encoder coordinate consistent across loop modes. On a NORMAL-only sketch
+(`examples/03_Applications/ModbusSlave`) loop modes 2/3 are rejected and
+register 22 reverts to 0/1.
 
 ## Mode-specific Notes
 
@@ -163,8 +167,8 @@ loop modes 2/3 are rejected and register 22 reverts to 0/1.
   Brake and running-current writes are ignored because IHOLD/IRUN and the
   direct-current vector are owned by the torque controller.
 - **CLOSEDLOOP mode**: `checkOrientation()` aligns the motor direction with the
-  encoder in the standard sketch; when switching from torque mode the runtime
-  direction probe sets the equivalent direction automatically.
+  encoder in the standard sketch; when switching from torque mode the direction
+  is derived from the electrical calibration sign automatically.
 - `modbusEnable()` clears all registers to 0 except where initialised from the
   running configuration (Operation Mode 17 = 0, loop mode from the active
   controller, torque profile registers from the controller configuration, max

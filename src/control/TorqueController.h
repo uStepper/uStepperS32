@@ -109,6 +109,8 @@ class TorqueController
 	float getPositionKd(void) const { return kdPos; }
 	float getPositionKi(void) const { return kiPos; }
 	uint8_t getResponseLevel(void) const { return responseLevel; }
+	/** Electrical calibration sign (+1/-1) relating raw encoder angle to electrical angle. */
+	int8_t getElectroSign(void) const { return electroSign; }
 	float getActuatorTorquePercent(void) const { return actTorquePct; }
 	float getCompTorquePercent(void) const { return compTorquePct; }
 	/** Actual coil current corresponding to the applied vector, in A (RMS). */

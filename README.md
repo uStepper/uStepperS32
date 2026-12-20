@@ -134,6 +134,11 @@ Version 1.5.0 (review branch):
 	- Compliant velocity mode (Operation Mode 1) and fixed one-shot absolute-angle
 	  moves/direction consistency in open/closed loop; default max velocity
 	  500 RPM and max acceleration 100 rev/s^2 in the Modbus examples
+	- Two-board rig fixes: true electrical calibration fault reason reported when
+	  torque boot calibration fails; open/closed-loop angle coordinate re-aligned
+	  to torque zero on runtime loop switch (and raw encoder mapping preserved);
+	  open/closed direction from electroSign without a mechanical probe; no
+	  spurious loop-overrun count on loop-mode re-entry
 	- TMC5130 SPI access now masks only the TIM4 priority with BASEPRI, so the
 	  500 kbaud Modbus UART is not starved by the 5 kHz torque loop (fixes
 	  intermittent missed Modbus frames in TORQUE mode)

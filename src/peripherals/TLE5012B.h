@@ -39,6 +39,10 @@ class TLE5012B
 	void init();
 	float getAngle();
 	void setHome(float initialAngle = 0);
+	/** Set the accumulated angle-moved coordinate (degrees) without changing
+	 *  the raw absolute angle / encoder offset. Used to keep open/closed-loop
+	 *  angle coordinates aligned when leaving torque mode. */
+	void setAngleMoved(float degrees);
 	uint16_t getAngleRaw();
 	/** Absolute 15-bit sensor angle (0..32767) in the current linearization coordinate. */
 	uint16_t getAbsoluteAngleRaw(void) const { return (uint16_t)((this->angle + this->encoderOffset) & 0x7FFF); }
