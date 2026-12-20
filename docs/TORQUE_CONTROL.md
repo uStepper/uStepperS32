@@ -177,7 +177,7 @@ See `docs/ModbusUtilitiesDocumentation.md` for the Modbus register map.
 ### Modbus / ESPHome compliant-position example
 
 `examples/03_Applications/ModbusSlaveCompliantPosition` runs `setup(TORQUE, 200)`
-and exposes the compliant-position profile over Modbus RTU at 9600 baud for the
+and exposes the compliant-position profile over Modbus RTU at 500000 baud for the
 uStepper WiFi Shield ESPHome integration (`ustepper.yaml`):
 
 - Operation Mode 0 (default): target angle registers 8/9 are the compliant
@@ -190,6 +190,8 @@ uStepper WiFi Shield ESPHome integration (`ustepper.yaml`):
 - Registers 52..69 report torque position, torque command, coil current,
   full-scale current, effective yield band, target error, velocity, status
   bits, faults and loop overruns.
+The ESPHome integration hides the manual gain registers 37/39/41; they
+remain available on the Modbus register map for advanced tuning.
 Keep the shaft free and stationary during reset so the boot electrical-angle
 calibration succeeds; if it fails the sketch keeps answering Modbus and the
 fault is visible in status register 66 bit0 and calibration fault register 69.

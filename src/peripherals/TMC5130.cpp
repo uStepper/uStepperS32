@@ -363,11 +363,32 @@ void TMC5130::setHoldCurrent(uint8_t current)
 	this->updateCurrent();
 }
 
+// Serialize SPI access between the control ISR and the main context. Only
+// mask interrupts at or below the TIM4 control-loop priority (3); higher
+// priority interrupts such as the UART (priority 1) must still be able to
+// preempt, otherwise received Modbus/Ethernet bytes can be lost while the
+// torque loop is using the SPI bus.
+static inline uint32_t tmcSpiCriticalEnter(void)
+{
+	uint32_t basepri = __get_BASEPRI();
+	const uint32_t mask =
+		NVIC_EncodePriority(NVIC_GetPriorityGrouping(), 3, 0) << (8U - __NVIC_PRIO_BITS);
+	if (basepri < mask || basepri == 0)
+	{
+		__set_BASEPRI(mask);
+	}
+	return basepri;
+}
+
+static inline void tmcSpiCriticalExit(uint32_t basepri)
+{
+	__set_BASEPRI(basepri);
+}
+
 int32_t TMC5130::writeRegister(uint8_t address, uint32_t datagram)
 {
 	// Serialize SPI access between the control ISR and the main context.
-	uint32_t primask = __get_PRIMASK();
-	__disable_irq();
+	uint32_t basepri = tmcSpiCriticalEnter();
 
 	semaphore.getLock();
 	// SPI2 is configured once for TMC5130 mode 3 (CPOL=1, CPHA=1) in init().
@@ -389,7 +410,7 @@ int32_t TMC5130::writeRegister(uint8_t address, uint32_t datagram)
 
 	semaphore.releaseLock();
 
-	__set_PRIMASK(primask);
+	tmcSpiCriticalExit(basepri);
 
 	return 0;
 }
@@ -397,8 +418,7 @@ int32_t TMC5130::writeRegister(uint8_t address, uint32_t datagram)
 int32_t TMC5130::readRegister(uint8_t address)
 {
 	// Serialize SPI access between the control ISR and the main context.
-	uint32_t primask = __get_PRIMASK();
-	__disable_irq();
+	uint32_t basepri = tmcSpiCriticalEnter();
 
 	semaphore.getLock();
 
@@ -430,7 +450,7 @@ int32_t TMC5130::readRegister(uint8_t address)
 
 	semaphore.releaseLock();
 
-	__set_PRIMASK(primask);
+	tmcSpiCriticalExit(basepri);
 
 	return value;
 }

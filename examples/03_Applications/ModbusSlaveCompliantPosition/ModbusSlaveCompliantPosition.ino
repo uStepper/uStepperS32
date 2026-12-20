@@ -4,8 +4,8 @@
  * Runs the encoder-based direct-current torque controller and exposes the
  * compliant-position profile over Modbus RTU: position target in registers
  * 8/9 (Operation Mode 0 = Absolute Angle / Compliant Position), direct torque
- * in registers 45/46 (Operation Mode 4), torque/compliance/yield-band/gain
- * configuration in registers 30..48 and telemetry in registers 52..68.
+ * in registers 47/48 (Operation Mode 4), torque/compliance/yield-band/gain
+ * configuration in registers 30..51 and telemetry in registers 52..69.
  *
  * Works with the uStepper WiFi Shield ESPHome integration
  * (uStepperS32WiFiShield/examples/ESPHome/ustepper.yaml) and any Modbus master.
@@ -31,7 +31,7 @@
 #define YIELD_BAND_DEG     2.0f
 #define RESPONSE_LEVEL     3       // 1 soft .. 5 stiff
 #define MODBUS_SLAVE_ID    1
-#define MODBUS_BAUD        9600    // must match the Modbus master (ESPHome: 9600)
+#define MODBUS_BAUD        500000  // must match the Modbus master (ESPHome: 500000)
 
 UstepperS32 stepper;
 
@@ -60,8 +60,8 @@ void setup() {
         Serial.println(F("Compliant position Modbus slave ready"));
     }
 
-    // Enable Modbus with slave ID 1 and baud rate 9600.
-    // The baud rate must match the Modbus master (ESPHome WiFi Shield: 9600).
+    // Enable Modbus with slave ID 1 and baud rate 500000.
+    // The baud rate must match the Modbus master (ESPHome WiFi Shield: 500000).
     stepper.modbus.modbusEnable(&stepper, MODBUS_SLAVE_ID, MODBUS_BAUD);
 }
 

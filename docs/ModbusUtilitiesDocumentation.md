@@ -9,20 +9,20 @@ Serial2 pins. The library can also be pointed at another `Stream` (for example
 USB CDC `Serial` or Serial6) with the optional `port` argument:
 
 ```cpp
-stepper.modbus.modbusEnable(&stepper, 1, 9600);              // Serial2 (default)
+stepper.modbus.modbusEnable(&stepper, 1, 500000);            // Serial2 (default)
 stepper.modbus.modbusEnable(&stepper, 1, 115200, &Serial);   // custom Stream*
 ```
 
 When a custom port is passed the sketch must call `port.begin(baud)` itself.
 `modbusEnable()` configures the inter-frame timeout for the selected baud rate.
 **The baud rate must match the Modbus master**: the uStepper WiFi Shield ESPHome
-example (`examples/ESPHome/ustepper.yaml`) uses **9600** baud, which is also the
+example (`examples/ESPHome/ustepper.yaml`) uses **500000** baud, which is also the
 rate used by the Modbus slave examples.
 
 ## Communication Parameters
 
 - **Protocol**: Modbus RTU (slave)
-- **Baud Rate**: configurable, default in examples **9600** (must match master)
+- **Baud Rate**: configurable, default in examples **500000** (must match master)
 - **Data Bits**: 8
 - **Parity**: None
 - **Stop Bits**: 1
@@ -41,7 +41,11 @@ rate used by the Modbus slave examples.
 - Float values are validated (NaN/Inf and out-of-range values are ignored).
 - **Configuration registers are applied only when their value changes** (write a
   new value once). A plain slave sketch therefore runs with its `setup()`
-  defaults until a master writes something.
+  defaults until a master writes something. On `modbusEnable()` the profile
+  registers are initialised from the controller state (compliance/torque limits,
+  yield band, response preset, position gains, hold band, outputs enable, max
+  acceleration/velocity and run current). Writing manual gains 37/39/41 clears
+  the response preset (register 36 becomes 0).
 
 ## Sensor / Status Registers (read)
 
@@ -82,16 +86,16 @@ Writes are ignored in non-TORQUE modes. 32-bit floats use low word first
 | Compliance Torque Limit | 30 and 31 | float32 | % rated torque | Maximum counter-torque of the position policy (`setComplianceTorque`, 0..100). |
 | Global Torque Limit | 32 and 33 | float32 | % rated torque | Global safety torque cap (`setTorqueLimit`, 0..100). |
 | Yield Band | 34 and 35 | float32 | Degrees | Configured spring transition width (`setTorqueYieldBand`). The effective band may be wider for stability; read register 58/59. |
-| Response Preset | 36 | uint16 | - | 1 (soft) .. 5 (stiff) position response preset (`setResponse`); 0 = ignore. |
+| Response Preset | 36 | uint16 | - | 1 (soft) .. 5 (stiff) position response preset (`setResponse`); 0 = manual/default (writing manual gains 37/39/41 clears the preset). |
 | Position Kp | 37 and 38 | float32 | %/deg | Manual position loop proportional gain. |
 | Position Kd | 39 and 40 | float32 | %/(deg/s) | Manual position loop derivative gain. |
 | Position Ki | 41 and 42 | float32 | %/(deg·s) | Manual position loop integral gain. Writing any of registers 37..42 applies `setPositionGains(Kp, Kd, Ki)` with the current values of all three. |
 | Hold Band Enter | 43 and 44 | float32 | Degrees | Quiet hold band entry (0..2 deg); initialised from the calibrated default. |
 | Hold Band Exit | 45 and 46 | float32 | Degrees | Quiet hold band exit (must be ≥ enter). |
 | Direct Torque Command | 47 and 48 | float32 | % rated torque | Torque-only command (-100..100) used by **Operation Mode 4**. |
-| Zero Position Command | 49 | uint16 | - | Write 1 to call `zeroPosition()`; auto-clears to 0. |
-| Torque Outputs Enable | 50 | uint16 | - | 0 = freewheel / high-Z (`freewheelTorque`), 1 = outputs enabled (`enableTorqueOutputs`). Mirrors the actual output state (a fault trip sets it to 0). |
-| Clear Fault Command | 51 | uint16 | - | Write 1 to clear latched torque fault flags; auto-clears to 0. |
+| Zero Position Command | 49 | uint16 | - | Write 1 (any non-zero) to call `zeroPosition()`; auto-clears to 0. |
+| Torque Outputs Enable | 50 | uint16 | - | 0 = freewheel / high-Z (`freewheelTorque`), non-zero = outputs enabled (`enableTorqueOutputs`). Mirrors the actual output state (a fault trip sets it to 0). |
+| Clear Fault Command | 51 | uint16 | - | Write 1 (any non-zero) to clear latched torque fault flags; auto-clears to 0. |
 | Torque Position | 52 and 53 | float32 | Degrees | Actual position in the torque controller frame (`getPositionDeg`). |
 | Torque Command | 54 and 55 | float32 | % rated torque | Net commanded torque (`getTorque`, excludes cogging compensation). |
 | Coil Current | 56 and 57 | float32 | A RMS | Actual coil current corresponding to the applied vector (`getCurrentA`). |
@@ -140,12 +144,12 @@ Writes are ignored in non-TORQUE modes. 32-bit floats use low word first
 
 ## Examples
 
-- `examples/03_Applications/ModbusSlave` — standard NORMAL-mode slave (9600 baud)
+- `examples/03_Applications/ModbusSlave` — standard NORMAL-mode slave (500000 baud)
 - `examples/03_Applications/ModbusSlaveCompliantPosition` — TORQUE-mode
-  compliant-position slave (9600 baud) for the ESPHome / Home Assistant
+  compliant-position slave (500000 baud) for the ESPHome / Home Assistant
   integration
 - `examples/03_Applications/ModbusMasterBounce` — Modbus master using the
-  `ModbusMaster` library (9600 baud)
+  `ModbusMaster` library (500000 baud)
 - `uStepperS32WiFiShield/examples/ESPHome/ustepper.yaml` — ESPHome / Home
   Assistant configuration covering both the standard entities and the
   compliant-position profile.

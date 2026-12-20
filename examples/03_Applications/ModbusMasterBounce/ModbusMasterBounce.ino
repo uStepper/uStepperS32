@@ -66,7 +66,7 @@ float readFloat(uint16_t startReg) {
 
 void setup() {
   Serial.begin(115200); // USB debug
-  Serial2.begin(9600); // RS485 UART (must match the slave, default 9600)
+  Serial2.begin(500000); // RS485 UART (must match the slave example, 500000)
 
   modbus.begin(SLAVE_ID, Serial2);
   delay(1000); // Let everything settle

@@ -99,6 +99,10 @@ class TorqueController
 	float getTorqueLimitPct(void) const { return torqueLimitPct; }
 	float getHoldBandEnterDeg(void) const { return holdEnterDeg; }
 	float getHoldBandExitDeg(void) const { return holdExitDeg; }
+	float getPositionKp(void) const { return kpPos; }
+	float getPositionKd(void) const { return kdPos; }
+	float getPositionKi(void) const { return kiPos; }
+	uint8_t getResponseLevel(void) const { return responseLevel; }
 	float getActuatorTorquePercent(void) const { return actTorquePct; }
 	float getCompTorquePercent(void) const { return compTorquePct; }
 	/** Actual coil current corresponding to the applied vector, in A (RMS). */
@@ -157,6 +161,7 @@ class TorqueController
 	volatile float holdExitVelDegS = 10.0f;
 	volatile bool holdLatched = false;
 	volatile bool useManualKp = false;
+	uint8_t responseLevel = 0;
 	float integralLimitPct = 15.0f;
 	volatile float maxVelDegS = 360.0f;
 	volatile float maxAccDegS2 = 3600.0f;

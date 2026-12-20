@@ -41,6 +41,7 @@ void TorqueController::init(UstepperS32 *p)
 	holdExitVelDegS = 10.0f;
 	holdLatched = false;
 	useManualKp = false;
+	responseLevel = 0;
 	positionMode = false;
 	torqueSetPct = 0.0f;
 	torqueCmdPct = 0.0f;
@@ -930,6 +931,7 @@ void TorqueController::setPositionGains(float kp, float kd, float ki)
 	kdPos = kd;
 	kiPos = ki;
 	useManualKp = true;
+	responseLevel = 0; // manual gains, no automatic preset active
 }
 
 void TorqueController::setResponse(uint8_t level)
@@ -945,6 +947,7 @@ void TorqueController::setResponse(uint8_t level)
 	useManualKp = false;
 	kiPos = kiTable[level - 1];
 	kdPos = kdTable[level - 1];
+	responseLevel = level;
 }
 
 void TorqueController::setCoggingComp(bool enable)

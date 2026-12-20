@@ -1,5 +1,6 @@
 #include "ModbusUtils.h"
 #include "../UstepperS32.h" 
+#include <math.h>
 
 // ModbusRTU instance
 ModbusRTU ModbusUtils::mb;
@@ -59,9 +60,18 @@ void ModbusUtils::modbusEnable(UstepperS32 *stepper, uint8_t id, uint32_t baud, 
     for (uint16_t i = 0; i < MODBUS_REG_COUNT; i++) {
         mb.addHreg(i, 0);
     }
-    // Default operation mode: 0 = Absolute angle / compliant position target
-    // (legacy behaviour, also what the ESPHome integration expects).
+    // Operation mode (17) is 0 = Absolute Angle / Compliant Position.
     mb.Hreg(17, 0);
+
+    // Initialise the motion defaults from the controller so the master sees
+    // the actual configured limits (acceleration rev/s^2, velocity RPM).
+    if (stepper != nullptr && stepper->fullSteps > 0) {
+        writeFloatAt(18, stepper->maxAccelerationFPS2 / (float)stepper->fullSteps);
+        writeFloatAt(20, stepper->maxVelocityFPS * 60.0f / (float)stepper->fullSteps);
+        uint16_t runPct = (uint16_t)lroundf((float)stepper->driver.getCurrentCode() / 0.31f);
+        if (runPct > 100) runPct = 100;
+        mb.Hreg(24, runPct);
+    }
 
     baseMode = (stepper != nullptr) ? stepper->mode : (uint8_t)NORMAL;
     bool torqueMode = (stepper != nullptr) && stepper->torqueReady && (stepper->mode == TORQUE);
@@ -72,6 +82,10 @@ void ModbusUtils::modbusEnable(UstepperS32 *stepper, uint8_t id, uint32_t baud, 
         writeFloatAt(30, stepper->torque.getComplianceTorquePct());
         writeFloatAt(32, stepper->torque.getTorqueLimitPct());
         writeFloatAt(34, stepper->torque.getYieldBandDeg());
+        mb.Hreg(36, stepper->torque.getResponseLevel());
+        writeFloatAt(37, stepper->torque.getPositionKp());
+        writeFloatAt(39, stepper->torque.getPositionKd());
+        writeFloatAt(41, stepper->torque.getPositionKi());
         writeFloatAt(43, stepper->torque.getHoldBandEnterDeg());
         writeFloatAt(45, stepper->torque.getHoldBandExitDeg());
         mb.Hreg(50, stepper->torque.isOutputsEnabled() ? 1 : 0);
@@ -276,6 +290,14 @@ void ModbusUtils::handleModbus(UstepperS32 *stepper) {
         shadowResponse = response;
         if (torqueMode && response >= 1 && response <= 5) {
             stepper->setResponse((uint8_t)response);
+            // Preset changed the automatic gains: mirror them back so the
+            // manual-gain registers stay consistent.
+            writeFloatAt(37, stepper->torque.getPositionKp());
+            writeFloatAt(39, stepper->torque.getPositionKd());
+            writeFloatAt(41, stepper->torque.getPositionKi());
+            shadowKp = stepper->torque.getPositionKp();
+            shadowKd = stepper->torque.getPositionKd();
+            shadowKi = stepper->torque.getPositionKi();
         }
     }
     float kp = readFloatAt(37);
@@ -283,12 +305,18 @@ void ModbusUtils::handleModbus(UstepperS32 *stepper) {
     float ki = readFloatAt(41);
     if (isValidFloat(kp) && isValidFloat(kd) && isValidFloat(ki) &&
         (kp != shadowKp || kd != shadowKd || ki != shadowKi)) {
-        shadowKp = kp;
-        shadowKd = kd;
-        shadowKi = ki;
         if (torqueMode) {
             stepper->setPositionGains(kp, kd, ki);
         }
+        shadowKp = kp;
+        shadowKd = kd;
+        shadowKi = ki;
+        // Manual gains clear the automatic response preset.
+        uint16_t level = torqueMode ? (uint16_t)stepper->torque.getResponseLevel() : 0;
+        if (mb.Hreg(36) != level) {
+            mb.Hreg(36, level);
+        }
+        shadowResponse = level;
     }
     float holdEnter = readFloatAt(43);
     float holdExit = readFloatAt(45);
@@ -305,7 +333,7 @@ void ModbusUtils::handleModbus(UstepperS32 *stepper) {
     uint16_t zeroCmd = mb.Hreg(49);
     if (zeroCmd != shadowZeroCmd) {
         shadowZeroCmd = zeroCmd;
-        if (zeroCmd == 1 && torqueMode) {
+        if (zeroCmd != 0 && torqueMode) {
             stepper->zeroPosition();
             // Keep an active compliant-position target consistent with the new zero.
             writeFloatAt(8, 0.0f);
@@ -316,7 +344,7 @@ void ModbusUtils::handleModbus(UstepperS32 *stepper) {
     uint16_t clearFaultCmd = mb.Hreg(51);
     if (clearFaultCmd != shadowClearFaultCmd) {
         shadowClearFaultCmd = clearFaultCmd;
-        if (clearFaultCmd == 1 && torqueMode) {
+        if (clearFaultCmd != 0 && torqueMode) {
             stepper->torque.clearFault();
         }
         mb.Hreg(51, 0);
@@ -327,9 +355,9 @@ void ModbusUtils::handleModbus(UstepperS32 *stepper) {
     uint16_t outputsCmd = mb.Hreg(50);
     if (outputsCmd != shadowOutputs) {
         if (torqueMode) {
-            if (outputsCmd == 1) {
+            if (outputsCmd != 0) {
                 stepper->enableTorqueOutputs();
-            } else if (outputsCmd == 0) {
+            } else {
                 stepper->freewheelTorque();
             }
         }

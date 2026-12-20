@@ -73,6 +73,9 @@ class TMC5130
 		 */
 	void setHoldCurrent(uint8_t current);
 
+	/** @brief Get the configured run-current code (0..31). */
+	uint8_t getCurrentCode(void) const { return current; }
+
 	/**
 		 * @brief		Set motor driver direction
 		 *
