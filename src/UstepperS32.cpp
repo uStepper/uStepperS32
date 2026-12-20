@@ -523,9 +523,22 @@ bool UstepperS32::isStalled(int8_t threshold)
 
 void UstepperS32::setBrakeMode(uint8_t mode, float brakeCurrent)
 {
+	if (mode == COMPLIANTBRAKE)
+	{
+		this->stopCompliant();
+		return;
+	}
+	if (mode > HARDBRAKE)
+		return;
 	if (this->mode == TORQUE && this->torqueReady)
 	{
-		// PWMCONF/IHOLD belong to the torque controller in direct-current mode.
+		// In direct-current mode the torque controller owns PWM/IHOLD. Only
+		// freewheel has a direct equivalent; cool/hard brake are step-driver
+		// standstill modes and remain ignored here.
+		if (mode == FREEWHEELBRAKE)
+		{
+			this->freewheelTorque();
+		}
 		return;
 	}
 	int32_t registerContent = this->driver.readRegister(PWMCONF);
@@ -725,6 +738,40 @@ void UstepperS32::setRPM(float rpm)
 	uint32_t velocity = (uint32_t)(velocityDir >= 0 ? velocityDir : -velocityDir);
 
 	driver.setVelocity((uint32_t)velocity);
+}
+
+bool UstepperS32::stopCompliant(void)
+{
+	if (!this->torqueReady)
+	{
+		// No torque calibration in this firmware; fall back to normal stop.
+		this->stop(HARD);
+		return false;
+	}
+	if (this->mode != TORQUE || this->loopMode != LOOP_COMPLIANT)
+	{
+		if (!this->setLoopMode(LOOP_COMPLIANT))
+		{
+			this->stop(HARD);
+			return false;
+		}
+	}
+	if (!this->torque.isOutputsEnabled())
+	{
+		// Do not silently re-arm a protection trip (encoder/driver/runaway);
+		// leave the fault latched and the outputs disabled for explicit
+		// clear-fault + enable. A plain freewheel has no fault bits and is OK.
+		if ((this->torque.getFault() & 0x0B) != 0)
+		{
+			this->stop(HARD);
+			return false;
+		}
+		this->enableTorqueOutputs();
+	}
+	float hold = this->torque.getPositionDeg();
+	this->torque.setTorquePercent(0.0f); // leave velocity / direct-torque mode
+	this->torque.setPositionDeg(hold);   // compliant hold at current position
+	return true;
 }
 
 void UstepperS32::stop(bool mode)

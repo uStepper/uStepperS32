@@ -91,11 +91,20 @@ outside |e| >  y_eff :  T = sign(e) * T_limit
   for 200 ms). A trip disables the outputs and **clears the torque/position
   command**; `enableTorqueOutputs()` re-arms with zero torque/zero current.
 - `stop()` in TORQUE mode clears the torque command and leaves position mode
-  (coils stay enabled at zero current). `freewheelTorque()` zeroes currents and
-  disables the outputs (high-Z); `enableTorqueOutputs()` re-enables them.
-- In TORQUE mode `setCurrent()`, `setHoldCurrent()`, `setBrakeMode()`,
-  `enableStallguard()`/`disableStallguard()` and `isStalled()` are ignored
-  (they would change IHOLD/PWMCONF/GCONF and leave direct-current mode).
+  (coils stay enabled at zero current). `stopCompliant()` (or
+  `setBrakeMode(COMPLIANTBRAKE)`) stops and holds the current shaft position
+  with the compliant position loop (compliance/global torque limits still
+  apply, so external torque above the limit can back-drive the shaft); it is
+  available from every loop and operation mode on TORQUE firmware. It falls
+  back to `stop(HARD)` when torque mode is not calibrated and does not re-arm
+  a latched protection trip. `freewheelTorque()` zeroes currents and disables
+  the outputs (high-Z); `enableTorqueOutputs()` re-enables them.
+- In TORQUE mode `setCurrent()`, `setHoldCurrent()`, `enableStallguard()`/
+  `disableStallguard()` and `isStalled()` are ignored (they would change
+  IHOLD/PWMCONF/GCONF and leave direct-current mode). `setBrakeMode()` maps
+  `FREEWHEELBRAKE` to `freewheelTorque()` and `COMPLIANTBRAKE` to
+  `stopCompliant()`; `COOLBRAKE`/`HARDBRAKE` are standard-driver only and
+  remain ignored there.
 
 ## Calibration
 
@@ -147,6 +156,8 @@ stepper.setCoggingTableValid(true);
 stepper.clearCoggingTable();
 stepper.zeroPosition();
 stepper.stop();                               // TORQUE: zero torque, leave position mode
+stepper.stopCompliant();                      // stop + hold position with compliance limit
+stepper.setBrakeMode(COMPLIANTBRAKE);         // same as stopCompliant()
 stepper.freewheelTorque();                    // high-Z / zero current
 stepper.enableTorqueOutputs();                // re-enable with zero current
 stepper.getEffectiveYieldBandDeg();
@@ -195,7 +206,9 @@ uStepper WiFi Shield ESPHome integration (`ustepper.yaml`):
 - Registers 30..51 configure compliance torque limit, global torque limit,
   yield band, response preset, manual position gains, quiet hold band, direct
   torque command, outputs enable and one-shot zero-position / clear-fault
-  commands.
+  commands. Register 23 is the one-shot compliant stop/hold command and Brake
+  Mode register 16 value 3 performs the same compliant stop/hold
+  (`setBrakeMode(COMPLIANTBRAKE)`); Brake Mode 0 freewheels in TORQUE mode.
 - Default max velocity is 500 RPM and max acceleration 100 rev/s² (set in the
   example; also the defaults shown in ESPHome).
 - Registers 52..69 report torque position, torque command, coil current,

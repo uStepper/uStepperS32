@@ -34,7 +34,8 @@ class UstepperS32;
  * 10..11  Target RPM command (float, RPM) - Operation Mode 1 (default 500)
  * 12..13  Steps to move (float, microsteps) - Operation Mode 2 (legacy)
  * 14..15  Relative angle move (float, degrees) - Operation Mode 3
- * 16      Brake mode (0 = freewheel, 1 = cool brake, 2 = hard brake)
+ * 16      Brake mode (0 = freewheel, 1 = cool brake, 2 = hard brake,
+ *         3 = compliant stop/hold at current position in TORQUE firmware)
  * 17      Operation mode (0 = absolute angle / compliant position target,
  *         1 = speed / setRPM, 2 = moveSteps (legacy), 3 = relative angle /
  *         moveAngle, 4 = direct torque (legacy alias); 0xFFFF = no motion
@@ -46,7 +47,8 @@ class UstepperS32;
  *         Mirrors the active mode; switching 0/1 <-> 2/3 at runtime requires
  *         a TORQUE-calibrated firmware (otherwise 2/3 are rejected and the
  *         register reverts to 0/1).
- * 23      Reserved
+ * 23      Command: compliant stop / hold current position (write non-zero,
+ *         auto-clears to 0)
  * 24      Running current (uint16, percent 0..100)
  * 25..29  Reserved
  *
@@ -86,7 +88,9 @@ class UstepperS32;
  * commands and loop mode are ignored. In open/closed loop modes motion modes
  * 0..3 apply; in compliant mode 0..3 apply (speed is a compliant velocity
  * reference); in direct torque mode registers 47/48 command torque and motion
- * mode 17 is ignored. Brake/current writes are ignored while in torque mode.
+ * mode 17 is ignored. In torque mode brake mode 0 freewheels the outputs and
+ * brake mode 3 performs a compliant stop/hold; running-current and cool/hard
+ * standstill brake writes remain ignored.
  */
 class ModbusUtils {
 public:
@@ -142,6 +146,7 @@ private:
     static float shadowHoldExit;
     static uint16_t shadowOutputs;
     static uint16_t shadowZeroCmd;
+    static uint16_t shadowCompliantStopCmd;
     static uint16_t shadowClearFaultCmd;
     static uint32_t lastTelemetryMs;
 
@@ -174,6 +179,9 @@ private:
      * @brief Validates if a float value is valid (not NaN, not Inf, within reasonable range).
      */
     static bool isValidFloat(float value);
+
+    /** Execute compliant stop/hold and sync loop mode, operation mode and target registers. */
+    static void applyCompliantStop(UstepperS32 *stepper);
 };
 
 #endif // MODBUSUTILS_H

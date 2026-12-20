@@ -19,6 +19,7 @@ class UstepperS32;
 #define FREEWHEELBRAKE 0 /**< Define label users can use as argument for setBrakeMode() function to specify freewheeling as brake mode. This will result in no holding torque at standstill */
 #define COOLBRAKE 1		 /**< Define label users can use as argument for setBrakeMode() function to make the motor brake by shorting the two bottom FET's of the H-Bridge. This will provide less holding torque, but will significantly reduce driver heat */
 #define HARDBRAKE 2		 /**< Define label users can use as argument for setBrakeMode() function to use full specified current for braking. This will provide high holding torque, but will make the driver (and motor) dissipate power*/
+#define COMPLIANTBRAKE 3 /**< Stop and hold the current position with the compliant position loop (TORQUE-calibrated firmware). The shaft yields if external torque exceeds the compliance/global torque limit. */
 
 #define CW 1  /**< Define label users can use as argument for runContinous() function to specify clockwise direction */
 #define CCW 0 /**< Define label users can use as argument for runContinous() function to specify counterclockwise direction */
@@ -351,6 +352,7 @@ class UstepperS32
 	 * 				FREEWHEELBRAKE - This will result in no holding torque at standstill
 	 *				COOLBRAKE 1 - This will make the motor brake by shorting the two bottom FET's of the H-Bridge. This will provide less holding torque, but will significantly reduce driver heat
 	 *				HARDBRAKE 2 - This will make the motor brake by sending the full specified current through the coils. This will provide high holding torque, but will make the driver (and motor) dissipate power
+	 *				COMPLIANTBRAKE 3 - Calls stopCompliant(): stop and hold the current position with the compliant position loop (TORQUE-calibrated firmware; yields above compliance limit). In TORQUE mode FREEWHEELBRAKE releases the outputs; COOLBRAKE/HARDBRAKE remain standard-driver only.
 	 *
 	 * @param[in]   brakeCurrent (optional) -  if HARDBRAKE is use as mode, this argument can set the current to use for braking (0-100% of 2A).
 	 * 				If argument is not specified, the motor will brake with 25% of max current
@@ -420,6 +422,21 @@ class UstepperS32
 	 *				freewheelTorque() to disable the driver outputs.
 	 */
 	void stop(bool mode = HARD);
+
+	/**
+	 * @brief      This method stops the motor and holds the current shaft
+	 *             position with the compliant position loop (compliance /
+	 *             global torque limits still apply; external torque above the
+	 *             limit can back-drive the shaft).
+	 *
+	 *             Requires a TORQUE-calibrated sketch. If currently in
+	 *             direct-torque or open/closed loop mode, it switches to the
+	 *             compliant loop at the current position. If torque mode is not
+	 *             calibrated it falls back to stop(HARD) and returns false.
+	 *
+	 * @return     true if compliant hold is active, false if fallback stop used
+	 */
+	bool stopCompliant(void);
 
 	/**
 	 * @brief      This method returns the current PID error

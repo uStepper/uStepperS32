@@ -65,12 +65,12 @@ rate used by the Modbus slave examples.
 | Target RPM | 10 and 11 | float32 | RPM | Target speed for **Operation Mode 1** (`setRPM`, default 0). In compliant position loop mode it commands a velocity reference through the position loop (limited by max velocity and compliance torque); ignored in direct-torque loop mode. |
 | Steps to Move | 12 and 13 | float32 | Microsteps | Relative move for **Operation Mode 2** (`moveSteps`). Register pair is cleared when the move completes or times out (10 s). |
 | Relative Angle | 14 and 15 | float32 | Degrees | Relative move for **Operation Mode 3** (`moveAngle`). Register pair is cleared when the move completes or times out (10 s). |
-| Brake Mode | 16 | uint16 | - | 0 = freewheel brake (no standstill current), 1 = cool brake (low-side short), 2 = hard brake. Values > 2 are ignored. Ignored in TORQUE mode. |
+| Brake Mode | 16 | uint16 | - | 0 = freewheel brake (no standstill current), 1 = cool brake (low-side short), 2 = hard brake, 3 = compliant stop/hold (`COMPLIANTBRAKE`: stop and hold the current position with the compliant position loop; TORQUE-calibrated firmware only, falls back to a hard stop otherwise). Values > 3 are ignored. In TORQUE mode 0 freewheels the torque outputs and 3 performs the compliant stop; 1 and 2 remain standard-driver-only. |
 | Operation Mode | 17 | uint16 | - | 0 = absolute angle / compliant position, 1 = speed (`setRPM`), 2 = relative steps (`moveSteps`, legacy), 3 = relative angle (`moveAngle`), 4 = direct torque (legacy alias for Loop Mode 3); `0xFFFF` = no motion command. **Default 0.** Values > 4 are ignored. Writing the command registers while in another mode and then selecting mode 2/3 executes that ready command. |
 | Max Acceleration | 18 and 19 | float32 | Revolutions/s² | Converted internally to `fullsteps/s^2` using the configured full steps/rev (`value × fullSteps`). Matches the ESPHome entity `Max acceleration Rev/s^2`. Examples default to **100 rev/s²**. |
 | Max Velocity | 20 and 21 | float32 | RPM | Converted internally to `fullsteps/s` using the configured full steps/rev. Applies to position moves and limits compliant velocity mode. Examples default to **500 RPM**. |
 | Loop Mode | 22 | uint16 | - | Unified loop mode: **0 = open loop** (`NORMAL`), **1 = closed loop** (`CLOSEDLOOP`, legacy encoder feedback), **2 = compliant position** (TORQUE position loop), **3 = direct torque** (TORQUE torque-only). Applied on change; mirrors the active loop mode. Switching between 0/1 and 2/3 works at runtime on a TORQUE-calibrated sketch (`ModbusSlaveCompliantPosition`); on a NORMAL-only sketch 2/3 are rejected and the register reverts to 0/1. Ignored/fixed in DROPIN. |
-| Reserved | 23 | uint16 | - | Reserved, write 0. |
+| Compliant Stop Command | 23 | uint16 | - | Write non-zero to call `stopCompliant()`: stop the current motion and hold the current shaft position with the compliant position loop (compliance/global torque limits still apply). Switches Operation Mode 17 to 0 and preloads target 8/9 with the held position so an old speed/relative/direct-torque command cannot resume. Auto-clears to 0. On a non-TORQUE sketch it falls back to `stop(HARD)`. |
 | Running Current | 24 | uint16 | Percent | 0..100 % of the driver current scale (applied on change). Ignored in TORQUE mode (the torque controller owns the current scaling). |
 | Reserved | 25..29 | uint16 | - | Reserved. |
 
@@ -164,8 +164,19 @@ register 22 reverts to 0/1.
 - **TORQUE loop modes**: modes 0, 2, 3 route to the torque controller position
   reference (`setPositionDeg`, `moveSteps`, `moveAngle`) and mode 1 to the
   compliant velocity reference; direct torque loop mode uses registers 47/48.
-  Brake and running-current writes are ignored because IHOLD/IRUN and the
+  Writing brake mode 0 freewheels the outputs and brake mode 3 performs a
+  compliant stop/hold (same action as register 23); brake modes 1/2 and
+  running-current writes remain ignored because IHOLD/IRUN and the
   direct-current vector are owned by the torque controller.
+- **Compliant stop/hold**: `stopCompliant()` (also `setBrakeMode(COMPLIANTBRAKE)`
+  or Modbus registers 16 = 3 / 23) leaves the drive in Compliant loop mode,
+  clears any velocity or direct-torque command, and sets the compliant position
+  target to the current shaft position. The shaft therefore resists external
+  torque up to the compliance/global torque limit and yields above it, unlike
+  `freewheelTorque()` (no torque) or `stop(HARD)` (full driver standstill
+  current). If torque mode is not calibrated it falls back to `stop(HARD)`;
+  a latched protection trip (encoder/driver/runaway fault) is not silently
+  re-armed—clear the fault and enable outputs explicitly.
 - **CLOSEDLOOP mode**: `checkOrientation()` aligns the motor direction with the
   encoder in the standard sketch; when switching from torque mode the direction
   is derived from the electrical calibration sign automatically.

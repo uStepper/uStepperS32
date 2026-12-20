@@ -35,6 +35,7 @@ float ModbusUtils::shadowHoldEnter = 0.0f;
 float ModbusUtils::shadowHoldExit = 0.0f;
 uint16_t ModbusUtils::shadowOutputs = 0;
 uint16_t ModbusUtils::shadowZeroCmd = 0;
+uint16_t ModbusUtils::shadowCompliantStopCmd = 0;
 uint16_t ModbusUtils::shadowClearFaultCmd = 0;
 uint32_t ModbusUtils::lastTelemetryMs = 0;
 
@@ -95,6 +96,7 @@ void ModbusUtils::modbusEnable(UstepperS32 *stepper, uint8_t id, uint32_t baud, 
     } else {
         mb.Hreg(50, 0);
     }
+    mb.Hreg(23, 0); // compliant stop/hold command (auto-clears)
     mb.Hreg(49, 0); // zero-position command (auto-clears)
     mb.Hreg(51, 0); // clear-fault command (auto-clears)
 
@@ -122,6 +124,7 @@ void ModbusUtils::modbusEnable(UstepperS32 *stepper, uint8_t id, uint32_t baud, 
     shadowHoldExit = readFloatAt(45);
     shadowOutputs = mb.Hreg(50);
     shadowZeroCmd = 0;
+    shadowCompliantStopCmd = 0;
     shadowClearFaultCmd = 0;
 
     // Official unified loop mode (0 open, 1 closed, 2 compliant, 3 direct torque).
@@ -147,7 +150,7 @@ void ModbusUtils::handleModbus(UstepperS32 *stepper) {
     mb.task();
 
     const bool dropinMode = (baseMode == DROPIN) || (stepper->mode == DROPIN);
-    const uint16_t opModeReg = mb.Hreg(17);
+    uint16_t opModeReg = mb.Hreg(17);
 
     // --- Unified loop mode register (22) ---
     // 0 open loop, 1 closed loop, 2 compliant position, 3 direct torque.
@@ -246,11 +249,16 @@ void ModbusUtils::handleModbus(UstepperS32 *stepper) {
         }
     }
 
-    // Brake mode register (16): apply only on change and only in non-torque modes.
+    // Brake mode register (16): apply on change.
+    // 0 freewheel, 1 cool brake, 2 hard brake (standard driver modes),
+    // 3 compliant stop/hold at current position (TORQUE-calibrated firmware).
     uint16_t brakeMode = mb.Hreg(16);
     if (brakeMode != shadowBrakeMode) {
         shadowBrakeMode = brakeMode;
-        if (brakeMode <= 2 && !torqueMode) {
+        if (brakeMode == COMPLIANTBRAKE) {
+            applyCompliantStop(stepper);
+            opModeReg = mb.Hreg(17);
+        } else if (brakeMode <= HARDBRAKE) {
             stepper->setBrakeMode((uint8_t)brakeMode);
         }
     }
@@ -378,6 +386,16 @@ void ModbusUtils::handleModbus(UstepperS32 *stepper) {
         }
         mb.Hreg(51, 0);
         shadowClearFaultCmd = 0;
+    }
+    uint16_t compliantStopCmd = mb.Hreg(23);
+    if (compliantStopCmd != shadowCompliantStopCmd) {
+        shadowCompliantStopCmd = compliantStopCmd;
+        if (compliantStopCmd != 0) {
+            applyCompliantStop(stepper);
+            opModeReg = mb.Hreg(17);
+        }
+        mb.Hreg(23, 0);
+        shadowCompliantStopCmd = 0;
     }
 
     // Torque outputs enable register (50): 1 = outputs enabled, 0 = freewheel.
@@ -554,6 +572,30 @@ void ModbusUtils::floatToRegisters(float value, uint16_t *regs) {
     data.f = value;
     regs[0] = data.u[0]; // Low part of the float
     regs[1] = data.u[1]; // High part of the float
+}
+
+void ModbusUtils::applyCompliantStop(UstepperS32 *stepper) {
+    if (stepper == nullptr) {
+        return;
+    }
+    if (!stepper->stopCompliant()) {
+        return;
+    }
+    // stopCompliant leaves the drive in compliant loop mode holding the
+    // current position. Sync the Modbus mirrors and switch Operation Mode to
+    // Absolute Angle with the target at the held position so continuous mode
+    // processing does not immediately resume an old command/target.
+    uint16_t actualLoop = stepper->getLoopMode();
+    if (mb.Hreg(22) != actualLoop) {
+        mb.Hreg(22, actualLoop);
+    }
+    loopModeRequested = (uint8_t)actualLoop;
+    shadowLoopMode = actualLoop;
+    mb.Hreg(17, 0);
+    writeFloatAt(8, stepper->torque.getTargetAngleDeg());
+    previousMode = 0xFF;
+    commandState = CMD_STATE_IDLE;
+    absTargetValid = false;
 }
 
 float ModbusUtils::readFloatAt(uint16_t lowAddr) {

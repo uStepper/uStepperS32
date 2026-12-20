@@ -121,6 +121,7 @@ class TorqueController
 	bool isCurrentSaturated(void) const { return currentSaturated; }
 	/** Fault bits: 1 encoder, 2 driver short/over-temp, 4 otpw warning, 8 runaway. */
 	float getPositionDeg(void);
+	float getTargetAngleDeg(void) const { return targetAngleDeg; }
 	float getTargetErrorDeg(void);
 	float getVelocityDegPerSec(void) const { return posVelDegS; }
 	uint16_t getRawAbsolute(void) const { return lastRawAbs; }

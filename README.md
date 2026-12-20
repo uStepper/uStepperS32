@@ -134,6 +134,11 @@ Version 1.5.0 (review branch):
 	- Compliant velocity mode (Operation Mode 1) and fixed one-shot absolute-angle
 	  moves/direction consistency in open/closed loop; default max velocity
 	  500 RPM and max acceleration 100 rev/s^2 in the Modbus examples
+	- Added compliant stop/hold: `stopCompliant()` / `setBrakeMode(COMPLIANTBRAKE)`
+	  / Modbus brake mode 3 / one-shot register 23 stops and holds the current
+	  position within the compliance torque limit; TORQUE freewheel brake mode 0
+	  now releases the outputs; ESPHome adds "Compliant stop" brake option and
+	  "Compliant Stop" switch
 	- Two-board rig fixes: true electrical calibration fault reason reported when
 	  torque boot calibration fails; open/closed-loop angle coordinate re-aligned
 	  to torque zero on runtime loop switch (and raw encoder mapping preserved);
