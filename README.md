@@ -107,7 +107,6 @@ and pass the boot calibration.
 |---|---|
 | `src/` | Arduino library sources (`UstepperS32`, `TorqueController`, TMC5130/TLE5012B drivers, Modbus, drop-in, HAL) |
 | `examples/` | Runnable sketches grouped by purpose (see below and the [example gallery](https://ustepper.com/docs/usteppers32/html/reference/examples/index.html)) |
-| `docs/` | Internal working documents (`CODE_REVIEW.md`, `WORK_SUMMARY.md`); not part of the published manual |
 | `extras/` | Legacy examples (`extras/legacy_examples/closedLoop`), hardware sources, history and `changeLog.txt` |
 | `Schematics.PDF`, `STM32F401.*` | Board schematics, MCU definition and SVD reference files |
 
