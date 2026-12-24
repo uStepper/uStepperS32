@@ -20,6 +20,14 @@ int32_t TorqueController::wrapDelta15(int32_t d)
 	return d;
 }
 
+void TorqueController::resetTrimPulse(bool resetBreakaway)
+{
+	trimBiasPct = 0.0f;
+	trimState = 0;
+	if (resetBreakaway)
+		trimPulseCount = 0;
+}
+
 void TorqueController::init(UstepperS32 *p)
 {
 	parent = p;
@@ -112,8 +120,11 @@ void TorqueController::resetTrackingFromEncoder(void)
 	posVelDegS = 0.0f;
 	posHatDeg = 0.0f;
 	posHatInit = 1;
+	dampPosHatDeg = 0.0f;
+	dampVelDegS = 0.0f;
 	integralPct = 0.0f;
 	holdLatched = false;
+	resetTrimPulse(true);
 }
 
 void TorqueController::start(void)
@@ -414,6 +425,8 @@ void TorqueController::slowLoop(void)
 	{
 		posHatDeg = pos;
 		posVelDegS = 0.0f;
+		dampPosHatDeg = pos;
+		dampVelDegS = 0.0f;
 		posHatInit = 1;
 	}
 	else
@@ -422,6 +435,13 @@ void TorqueController::slowLoop(void)
 		float residual = pos - posHatDeg;
 		posHatDeg += 0.2f * residual;
 		posVelDegS += 0.02f * residual / dt;
+
+		// Wide-bandwidth observer for derivative feedback. At 5 kHz,
+		// alpha=0.8 / beta=0.2 gives ~356 Hz natural frequency (zeta ~0.89).
+		dampPosHatDeg += dampVelDegS * dt;
+		float dampResidual = pos - dampPosHatDeg;
+		dampPosHatDeg += 0.8f * dampResidual;
+		dampVelDegS += 0.2f * dampResidual / dt;
 	}
 
 	// Runaway supervision. In position mode the shaft may legitimately be
@@ -535,12 +555,14 @@ void TorqueController::slowLoop(void)
 		float y = yieldBandDeg;
 		if (y < 0.001f)
 			y = 0.001f;
-		// Automatic stiffness is limited to a stable maximum (20 %/deg). For
-		// higher torque limits the effective yield band widens so the plateau
-		// still starts at exactly tlim.
+		// Automatic stiffness is limited to AUTO_KP_MAX. Above ~4.5 %/deg the
+		// unloaded rotor's ~100 Hz mechanical resonance is essentially undamped
+		// (the old 8 %/deg cap produced a sustained +/-1 deg limit cycle on the
+		// bench unit). Higher torque limits widen the effective yield band so
+		// the plateau still starts at exactly tlim.
 		if (!useManualKp)
 		{
-			float yMin = tlim / 8.0f;
+			float yMin = tlim / AUTO_KP_MAX;
 			if (y < yMin)
 				y = yMin;
 		}
@@ -568,21 +590,96 @@ void TorqueController::slowLoop(void)
 		else
 		{
 			float ae = fabsf(err);
-			// Quiet hold: when the shaft is inside the hold band with only
-			// little velocity, remove drive and integrator entirely until the
-			// error leaves the exit band. This prevents standstill dither and
-			// wind-up vibration around the reference. Skip while a non-zero
-			// velocity reference is active.
 			float absVel = fabsf(posVelDegS);
 			bool velocityMoving = velocityMode && targetVelDegS != 0.0f;
-			if (!velocityMoving && !holdLatched && ae <= holdEnterDeg && absVel < holdEnterVelDegS)
+
+			if (trimEnabled)
 			{
-				holdLatched = true;
-				integralPct = 0.0f;
-			}
-			else if (holdLatched && (ae > holdExitDeg || absVel > holdExitVelDegS))
-			{
+				// Precision trim replaces the zero-torque quiet-hold relay.
+				// The spring/damping torque below stays continuous. A bounded
+				// bias is an adaptive friction trim: it ramps slowly while the
+				// shaft is stuck outside the deadband, then bleeds away while
+				// the shaft is moving instead of charging to breakaway and
+				// releasing all at once. Inside the deadband it is held (so a
+				// detent does not have to be fought with a periodic relay).
 				holdLatched = false;
+				bool targetSettled = !velocityMode && !immediateRef &&
+									 fabsf(targetAngleDeg - refAngleDeg) < 0.002f &&
+									 fabsf(refVelDegS) < 0.05f;
+				float dir = (err > 0.0f) ? 1.0f : -1.0f;
+				float biasCap = trimMaxPct;
+				if (tlim < biasCap)
+					biasCap = tlim;
+				auto bleedBias = [this, dt](float ratePctPerSec)
+				{
+					float step = ratePctPerSec * dt;
+					if (trimBiasPct > step)
+						trimBiasPct -= step;
+					else if (trimBiasPct < -step)
+						trimBiasPct += step;
+					else
+						trimBiasPct = 0.0f;
+				};
+
+				if (!targetSettled || ae > trimEnterDeg)
+				{
+					bleedBias(trimBleedPctPerSec);
+					trimState = 0;
+				}
+				else
+				{
+					bool moving = absVel > trimMoveVelDegS;
+					if (ae <= trimExitDeg)
+					{
+						// Hold the learned bias inside the deadband (hysteresis
+						// band); only bleed if the shaft is actually moving.
+						if (moving)
+							bleedBias(trimBleedPctPerSec);
+						trimState = 0;
+					}
+					else if (trimBiasPct * dir < 0.0f)
+					{
+						// Bias points the wrong way (overshoot): unwind quickly.
+						bleedBias(trimBleedPctPerSec * (moving ? 4.0f : 2.0f));
+						trimState = 1;
+					}
+					else if (!moving)
+					{
+						if (trimBiasPct == 0.0f)
+							trimPulseCount++;
+						float rate = trimRampPctPerSec + kiPos * ae;
+						trimBiasPct += dir * rate * dt;
+						if (trimBiasPct > biasCap)
+							trimBiasPct = biasCap;
+						else if (trimBiasPct < -biasCap)
+							trimBiasPct = -biasCap;
+						trimState = 1;
+					}
+					else
+					{
+						// Moving: stop charging and bleed the bias so kinetic
+						// friction does not carry the shaft through the target.
+						float bleedRate = trimBleedPctPerSec;
+						if (absVel > 20.0f)
+							bleedRate *= 4.0f;
+						bleedBias(bleedRate);
+						trimState = 1;
+					}
+				}
+			}
+			else
+			{
+				// Legacy quiet hold: zero drive inside enterDeg/enter speed until
+				// the error or speed leaves the exit thresholds.
+				if (!velocityMoving && !holdLatched && ae <= holdEnterDeg && absVel < holdEnterVelDegS)
+				{
+					holdLatched = true;
+					integralPct = 0.0f;
+				}
+				else if (holdLatched && (ae > holdExitDeg || absVel > holdExitVelDegS))
+				{
+					holdLatched = false;
+				}
 			}
 
 			if (holdLatched)
@@ -612,8 +709,11 @@ void TorqueController::slowLoop(void)
 				}
 
 				// Conditional integration: only while clearly outside the quiet
-				// hold band, below 5 deg/s, and with spring headroom.
-				if (kiPos > 0.0001f && ae > holdEnterDeg &&
+				// hold band, below 5 deg/s, and with spring headroom. With trim
+				// enabled the slow creep pulse is the only trim inside
+				// trimEnterDeg, so the old integrator is bled out there.
+				bool integratorAllowed = !trimEnabled || ae > trimEnterDeg;
+				if (kiPos > 0.0001f && integratorAllowed && ae > holdEnterDeg &&
 					fabsf(spring) < tlim * 0.90f && fabsf(posVelDegS) < 5.0f)
 				{
 					integralPct += kiPos * err * dt;
@@ -622,8 +722,10 @@ void TorqueController::slowLoop(void)
 					else if (integralPct < -integralLimitPct)
 						integralPct = -integralLimitPct;
 				}
-				float damp = kdPos * posVelDegS;
-				netTorque = spring + fric - damp + integralPct;
+				if (trimEnabled && ae <= trimEnterDeg)
+					integralPct *= 0.999f;
+				float damp = kdPos * dampVelDegS;
+				netTorque = spring + fric - damp + integralPct + trimBiasPct;
 				if (netTorque > tlim)
 					netTorque = tlim;
 				else if (netTorque < -tlim)
@@ -696,6 +798,11 @@ bool TorqueController::calibrateElectricalOffset(void)
 	if (amp > 255) amp = 255;
 	if (amp < -255) amp = -255;
 	calibrationFault = 0;
+	calR0 = -1;
+	calRp = -1;
+	calRn = -1;
+	calDp = 0;
+	calDn = 0;
 
 	// Read an averaged absolute angle; wrap-safe around the first sample.
 	auto readAngleAvg = [this]() -> int32_t
@@ -735,9 +842,27 @@ bool TorqueController::calibrateElectricalOffset(void)
 	delay(350);
 	int32_t rp = readAngleAvg();
 
+	// Move from +90 deg to -90 deg electrical the short way round (through 0
+	// and -180) in 45 deg steps. Jumping straight by 180 deg leaves the rotor
+	// equidistant between the backward and forward equilibria; on a free motor
+	// it often takes the forward branch (+3 full steps instead of -1), which
+	// physically walks the shaft forward and used to fail the sign test.
+	int32_t q = (int32_t)lroundf((float)amp * 0.70710678f);
+	parent->driver.setDirectCurrents((int16_t)q, (int16_t)q);
+	delay(120);
+	parent->driver.setDirectCurrents((int16_t)amp, 0);
+	delay(120);
+	parent->driver.setDirectCurrents((int16_t)q, (int16_t)(-q));
+	delay(120);
 	parent->driver.setDirectCurrents(0, (int16_t)(-amp));
 	delay(350);
 	int32_t rn = readAngleAvg();
+
+	calR0 = r0;
+	calRp = rp;
+	calRn = rn;
+	calDp = (r0 >= 0 && rp >= 0) ? wrapDelta15(rp - r0) : 0;
+	calDn = (r0 >= 0 && rn >= 0) ? wrapDelta15(rn - r0) : 0;
 
 	parent->driver.setDirectCurrents(0, 0);
 	delay(5);
@@ -749,23 +874,58 @@ bool TorqueController::calibrateElectricalOffset(void)
 		return false;
 	}
 
-	int32_t dp = wrapDelta15(rp - r0);
-	int32_t dn = wrapDelta15(rn - r0);
-	int32_t expected = 32768 / ((parent->fullSteps > 0) ? (int32_t)parent->fullSteps : 200);
+	int32_t dpRaw = wrapDelta15(rp - r0);
+	int32_t dnRaw = wrapDelta15(rn - r0);
+	int32_t fullSteps = (parent->fullSteps > 0) ? (int32_t)parent->fullSteps : 200;
+	int32_t expectedPolePeriods = fullSteps / 4;
+	if (expectedPolePeriods < 1)
+		expectedPolePeriods = 50;
+	// An electrical cycle spans four full steps. The -90 deg vector applied
+	// from the +90 deg equilibrium is 180 deg electrical away, so the rotor can
+	// reach the same electrical equilibrium two full steps backward OR two full
+	// steps forward (+3 full steps from the 0 equilibrium). The latter used to
+	// fail the sign test even though the commutation angle is identical modulo
+	// one electrical cycle. Unwrap both measured deltas to the branch nearest
+	// their expected +/- one-full-step equilibrium.
+	int32_t elecPeriodCounts = 32768 / expectedPolePeriods;
+	int32_t fullStepCounts = 32768 / fullSteps;
+	auto unwrapToExpected = [elecPeriodCounts](int32_t d, int32_t expectedDelta) -> int32_t
+	{
+		int32_t best = d;
+		int32_t bestErr = abs(d - expectedDelta);
+		for (int32_t k = -2; k <= 2; k++)
+		{
+			if (k == 0)
+				continue;
+			int32_t cand = d + k * elecPeriodCounts;
+			int32_t e = abs(cand - expectedDelta);
+			if (e < bestErr)
+			{
+				best = cand;
+				bestErr = e;
+			}
+		}
+		return best;
+	};
+	int32_t dp = unwrapToExpected(dpRaw, fullStepCounts);
+	int32_t dn = unwrapToExpected(dnRaw, -fullStepCounts);
+	int32_t expected = 32768 / fullSteps;
 	int32_t minMove = expected / 5; // 0.2 full step minimum
 	if (minMove < 8)
 		minMove = 8;
 
-	// Opposite signs, both moving at least 20 % of a full step, and balanced
-	// magnitudes (0.35..2.8 ratio) reject a stuck or ambiguous rotor.
-	if ((dp > 0) == (dn > 0))
-	{
-		calibrationFault = 2; // rotor did not settle on opposite sides
-		return false;
-	}
+	// Check movement before the sign test so a stuck rotor reports "did not
+	// move enough" (3) instead of being mislabelled as a wrong-side result (2).
 	if (abs(dp) < minMove || abs(dn) < minMove)
 	{
 		calibrationFault = 3; // rotor did not move enough
+		return false;
+	}
+	// Opposite signs and balanced magnitudes (0.35..2.8 ratio) reject a stuck,
+	// one-sided or ambiguous rotor.
+	if ((dp > 0) == (dn > 0))
+	{
+		calibrationFault = 2; // rotor did not settle on opposite sides
 		return false;
 	}
 	int32_t magMax = (abs(dp) > abs(dn)) ? abs(dp) : abs(dn);
@@ -777,8 +937,11 @@ bool TorqueController::calibrateElectricalOffset(void)
 	}
 
 	// Estimate the true zero from the 0-vector reading and the midpoint of
-	// the two +/-90 readings to reduce friction/detent bias.
-	int32_t mid = rp + wrapDelta15(rn - rp) / 2;
+	// the two +/-90 readings (on their unwrapped branches) to reduce
+	// friction/detent bias.
+	int32_t rpAdj = r0 + dp;
+	int32_t rnAdj = r0 + dn;
+	int32_t mid = rpAdj + wrapDelta15(rnAdj - rpAdj) / 2;
 	mid %= 32768;
 	if (mid < 0)
 		mid += 32768;
@@ -788,9 +951,7 @@ bool TorqueController::calibrateElectricalOffset(void)
 	if (center < 0)
 		center += 32768;
 
-	polePeriods = (int32_t)parent->fullSteps / 4;
-	if (polePeriods < 1)
-		polePeriods = 50;
+	polePeriods = expectedPolePeriods;
 	// Quiet hold band scaled to the motor geometry: 0.18 full step enter,
 	// 0.27 full step exit (0.324/0.486 deg for a 200-step motor).
 	if (parent->fullSteps > 0)
@@ -955,6 +1116,7 @@ void TorqueController::setTorquePercent(float percent)
 	targetVelDegS = 0.0f;
 	immediateRef = false;
 	torqueSetPct = percent;
+	resetTrimPulse(true);
 }
 
 void TorqueController::setVelocityDegS(float degPerSec)
@@ -977,6 +1139,7 @@ void TorqueController::setVelocityDegS(float degPerSec)
 		integralPct = 0.0f;
 		holdLatched = false;
 	}
+	resetTrimPulse(true);
 	targetVelDegS = degPerSec;
 }
 
@@ -999,6 +1162,7 @@ void TorqueController::setComplianceTorque(float percent)
 	{
 		complianceLimitPct = percent;
 		integralPct = 0.0f; // bump-less limit changes: drop old trim
+		resetTrimPulse(false);
 	}
 }
 
@@ -1015,6 +1179,7 @@ void TorqueController::setPositionDeg(float degrees)
 	}
 	immediateRef = false;
 	holdLatched = false;
+	resetTrimPulse(true);
 	targetAngleDeg = degrees;
 }
 
@@ -1031,6 +1196,7 @@ void TorqueController::setPositionImmediate(float degrees)
 	}
 	immediateRef = true;
 	holdLatched = false;
+	resetTrimPulse(true);
 	targetAngleDeg = degrees;
 	refAngleDeg = degrees;
 	refVelDegS = 0.0f;
@@ -1052,9 +1218,11 @@ void TorqueController::setResponse(uint8_t level)
 	if (level > 5)
 		level = 5;
 
-	// Automatic stiffness (T_limit / yield band) with preset integral trim.
+	// Automatic stiffness (T_limit / yield band) with preset integral trim and
+	// a small wide-band derivative term. With AUTO_KP_MAX the rotor resonance
+	// is stable; the derivative term damps the residual approach overshoot.
 	static const float kiTable[5] = {2.0f, 3.5f, 5.0f, 6.5f, 8.0f};
-	static const float kdTable[5] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+	static const float kdTable[5] = {0.012f, 0.012f, 0.012f, 0.012f, 0.012f};
 	useManualKp = false;
 	kiPos = kiTable[level - 1];
 	kdPos = kdTable[level - 1];
@@ -1112,6 +1280,38 @@ void TorqueController::setHoldBandSpeed(float enterDegPerSec, float exitDegPerSe
 	holdExitVelDegS = exitDegPerSec;
 }
 
+void TorqueController::setTrimEnabled(bool enable)
+{
+	trimEnabled = enable;
+	holdLatched = false;
+	resetTrimPulse(true);
+}
+
+void TorqueController::setTrimParams(float deadbandDeg, float exitDeg, float enterDeg,
+									 float rampPctPerSec, float maxPct)
+{
+	if (deadbandDeg < 0.0f)
+		deadbandDeg = 0.0f;
+	if (exitDeg < deadbandDeg)
+		exitDeg = deadbandDeg;
+	if (enterDeg < exitDeg)
+		enterDeg = exitDeg;
+	if (rampPctPerSec < 0.05f)
+		rampPctPerSec = 0.05f;
+	if (rampPctPerSec > 100.0f)
+		rampPctPerSec = 100.0f;
+	if (maxPct < 0.1f)
+		maxPct = 0.1f;
+	if (maxPct > 100.0f)
+		maxPct = 100.0f;
+	trimDeadbandDeg = deadbandDeg;
+	trimExitDeg = exitDeg;
+	trimEnterDeg = enterDeg;
+	trimRampPctPerSec = rampPctPerSec;
+	trimMaxPct = maxPct;
+	resetTrimPulse(false);
+}
+
 void TorqueController::zeroPosition(void)
 {
 	if (parent == nullptr)
@@ -1128,7 +1328,10 @@ void TorqueController::zeroPosition(void)
 	posVelDegS = 0.0f;
 	posHatDeg = 0.0f;
 	posHatInit = 1;
+	dampPosHatDeg = 0.0f;
+	dampVelDegS = 0.0f;
 	holdLatched = false;
+	resetTrimPulse(true);
 	interrupts();
 }
 

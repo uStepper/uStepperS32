@@ -484,7 +484,7 @@ class UstepperS32
 
 	/** Set the yield band in mechanical degrees (spring transition width).
 	 *  In automatic response mode the effective band is widened to
-	 *  max(configured, T_limit/8 %/deg) for loop stability; in manual gain mode
+	 *  max(configured, T_limit/4.5 %/deg) for loop stability; in manual gain mode
 	 *  it is max(T_limit/Kp, 0.02 deg). Use the torque controller's
 	 *  getEffectiveYieldBandDeg() to read the effective value. */
 	void setTorqueYieldBand(float degrees);
@@ -512,12 +512,26 @@ class UstepperS32
 	/** Continuous Coulomb friction feed-forward inside the yield band. */
 	void setStictionComp(float percent, float deadbandDeg = 0.1f, float rampDeg = 0.2f);
 
-	/** Quiet hold band: zero drive inside enterDeg until |error| exceeds exitDeg. */
+	/** Legacy quiet hold band (used only when precision trim is disabled):
+	 *  zero drive inside enterDeg until |error| exceeds exitDeg. */
 	void setHoldBand(float enterDeg, float exitDeg = -1.0f);
 
-	/** Speed gates of the quiet hold band in deg/s (enter: latch only below,
-	 *  exit: unlatch above). Defaults: 5 deg/s enter, 10 deg/s exit. */
+	/** Speed gates of the legacy quiet hold band in deg/s (enter: latch only
+	 *  below, exit: unlatch above). Defaults: 5 deg/s enter, 10 deg/s exit. */
 	void setHoldBandSpeed(float enterDegPerSec, float exitDegPerSec);
+
+	/** Enable/disable precision trim near a settled reference. Enabled by
+	 *  default: a bounded adaptive friction bias removes the last few encoder
+	 *  counts without the zero-torque quiet-hold relay. Disabling restores the
+	 *  legacy quiet-hold behaviour. */
+	void setPrecisionTrim(bool enable);
+	bool isPrecisionTrimEnabled(void) const { return torqueReady && torque.isTrimEnabled(); }
+
+	/** Tune precision trim: deadband and restart hysteresis (deg), active
+	 *  window around the reference (deg), minimum creep ramp (%/s) and bias
+	 *  ceiling (% rated torque). */
+	void setPrecisionTrimParams(float deadbandDeg, float exitDeg, float enterDeg,
+								float rampPctPerSec, float maxPct);
 
 	/** Run the cogging calibration routine (motor must be unloaded and in position mode). */
 	bool calibrateCogging(void);
@@ -570,7 +584,8 @@ class UstepperS32
 	/** True while the driver reports an overtemperature pre-warning (torque derated). */
 	bool isOvertempWarning(void);
 	/** Reason code of the last electrical calibration attempt (0 = OK,
-	 *  1 encoder read, 2 sign test, 3 min move, 4 asymmetry). */
+	 *  1 encoder read, 2 equilibria ended on the same side, 3 moved less than
+	 *  0.2 full step, 4 asymmetric +/-90 degree response). */
 	uint8_t getElectricalCalibrationFault(void);
 	int16_t getMSCURACT_A(void);
 	int16_t getMSCURACT_B(void);

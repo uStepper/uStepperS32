@@ -1146,6 +1146,19 @@ void UstepperS32::setHoldBandSpeed(float enterDegPerSec, float exitDegPerSec)
 		this->torque.setHoldBandSpeed(enterDegPerSec, exitDegPerSec);
 }
 
+void UstepperS32::setPrecisionTrim(bool enable)
+{
+	if (this->torqueReady)
+		this->torque.setTrimEnabled(enable);
+}
+
+void UstepperS32::setPrecisionTrimParams(float deadbandDeg, float exitDeg, float enterDeg,
+										 float rampPctPerSec, float maxPct)
+{
+	if (this->torqueReady)
+		this->torque.setTrimParams(deadbandDeg, exitDeg, enterDeg, rampPctPerSec, maxPct);
+}
+
 
 bool UstepperS32::calibrateCogging(void)
 {

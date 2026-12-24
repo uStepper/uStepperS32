@@ -58,27 +58,41 @@ schematic) or lower the sense resistors to ~0.082 Ohm.
 For a position reference the controller computes the error `e = ref - pos`.
 
 ```
-inside  |e| <= y_eff :  T = clamp(Kp * e - Kd * vel + integral + friction, +/- T_limit)
+inside  |e| <= y_eff :  T = clamp(Kp * e - Kd * vel + integral + trimBias + friction, +/- T_limit)
 outside |e| >  y_eff :  T = sign(e) * T_limit
 ```
 
 - `T_limit = min(compliance limit, global torque limit)` is a **strict cap**.
 - `Kp = T_limit / y_eff` (default). Automatic stiffness is capped at
-  `8 %/deg`; if the configured yield band would make it stiffer, the effective
-  band widens to `y_eff = T_limit / 8 %/deg`, so the plateau still starts at
+  `4.5 %/deg`; if the configured yield band would make it stiffer, the effective
+  band widens to `y_eff = T_limit / 4.5 %/deg`, so the plateau still starts at
   exactly `T_limit`. Manual `setPositionGains(kp, kd, ki)` uses
   `y_eff = T_limit / kp` (minimum 0.02 deg). Read the effective band with
   `getEffectiveYieldBandDeg()`; `getYieldBandDeg()` returns the configured value.
-- Velocity comes from an alpha-beta observer (0.2/0.02 at 5 kHz).
-- **Quiet hold band:** once `|error| <= enterDeg` **and** `|velocity|` is below
-  the enter speed (`setHoldBandSpeed()`, default 5 deg/s enter / 10 deg/s exit),
-  the drive and integrator are set to zero. They stay off until `|error| >
-  exitDeg` **or** `|velocity| > exit speed`. This avoids drive dither at
-  standstill without switching torque off while the shaft is moving through the
-  target.
-- Integral is conditional: only outside the hold band, with `|velocity| < 5 deg/s`
-  and with spring headroom; capped at 15 % rated torque and bled/frozen on the
-  plateau. `setResponse(1..5)` selects Ki = 2/3.5/5/6.5/8 %/(deg*s).
+  The cap was reduced from 8 %/deg after bench measurements: on the unloaded
+  S32 the ~100 Hz rotor resonance is essentially undamped there, and 8 %/deg
+  produced a sustained +/-1 deg limit cycle around the target.
+- Velocity for telemetry and motion gates comes from a low-noise alpha-beta
+  observer (0.2/0.02 at 5 kHz, ~112 Hz). Derivative feedback uses a second
+  wide-bandwidth observer (0.8/0.2, ~356 Hz, zeta ~0.89): the low-noise observer
+  lags ~70 deg at the ~100 Hz resonance, which turns derivative feedback into
+  extra stiffness and destabilizes high-gain manual settings.
+- Response presets 1..5 set Ki = 2/3.5/5/6.5/8 %/(deg*s) and Kd = 0.012
+  %/(deg/s). Manual `setPositionGains()` overrides all three.
+- **Precision trim (default):** replaces the zero-torque hold relay with an
+  adaptive, bounded friction bias. Only active when the reference trajectory
+  has settled and `|e| < 1 deg`. The bias ramps while the shaft is stuck outside
+  a 0.012 deg deadband (rate = 1 %/s + Ki * |e|, capped at 15 % rated torque and
+  at `T_limit`), bleeds at 20 %/s while the shaft is moving (4x above 20 deg/s),
+  and is held steady inside the deadband until `|e| > 0.022 deg`. The bias is
+  added to the continuous spring/damping torque and the result is still clamped
+  to `T_limit`. It resets on a target change and bleeds out outside the 1 deg
+  window. The old integrator is disabled inside that window.
+- **Legacy quiet hold band** (`setPrecisionTrim(false)`): once `|error| <=
+  enterDeg` and `|velocity|` is below the enter speed, the drive and integrator
+  are set to zero until `|error| > exitDeg` or `|velocity| > exit speed`. This
+  relay mode is kept for A/B testing but is no longer the default because it
+  produces a latch/unlatch limit cycle with the undamped position loop.
 - Continuous Coulomb friction feed-forward is available via
   `setStictionComp(percent, deadband, ramp)` (off by default).
 - **Over-temperature pre-warning (otpw):** the DRV_STATUS.otpw flag (polled at
@@ -114,8 +128,21 @@ outside |e| >  y_eff :  T = sign(e) * T_limit
   opposite sides with comparable magnitude, otherwise TORQUE mode refuses to
   start (`isTorqueReady()` false, `getTorqueFault() == 1`). The reason code is
   available from `getElectricalCalibrationFault()` (0 = OK, 1 encoder read,
-  2 sign test, 3 minimum move, 4 asymmetry). The alignment current is 40 % of
-  the motor rated current mapped through the real current scale.
+  2 equilibria on the same side, 3 moved less than 0.2 full step, 4 asymmetry).
+  The alignment current is 40 % of the motor rated current mapped through the
+  real current scale.
+  - The +90 to -90 transition is applied in 45 degree electrical steps through
+    0 and -180 (quasi-static ramp), because a direct 180 degree jump leaves the
+    rotor equidistant between the backward (-1 full step) and forward
+    (+3 full steps) equilibria; the forward branch physically walks the shaft
+    by one electrical cycle and used to trigger fault 2. As a fallback, both
+    measured deltas are unwrapped to the nearest +/- one-full-step branch
+    modulo the electrical period before the sign/magnitude checks, and the
+    movement check runs before the sign check so a stuck rotor reports fault 3
+    rather than being mislabelled as fault 2.
+  - Raw readings and deltas from the last attempt are available on the torque
+    controller: `getCalibrationR0()`, `getCalibrationRp()`, `getCalibrationRn()`,
+    `getCalibrationDp()`, `getCalibrationDn()` (15-bit encoder counts).
 - **Encoder linearization** (`calibrateEncoder()`): NORMAL/DROPIN modes only
   (refused in TORQUE). Runs a bidirectional constant-speed sweep over two
   revolutions per direction, bins the raw encoder error over 512 bins **indexed
@@ -148,8 +175,11 @@ stepper.setComplianceTorque(40);              // position plateau cap, %
 stepper.setTorqueYieldBand(2.0f);             // configured band (see y_eff above)
 stepper.setPosition(degrees);                 // compliant position command
 stepper.setPositionGains(kp, kd, ki);         // advanced manual gains
-stepper.setHoldBand(0.35f, 0.50f);            // quiet hold band (deg)
-stepper.setHoldBandSpeed(5.0f, 10.0f);        // quiet hold band speed gates (deg/s)
+stepper.setPrecisionTrim(true);               // default; false = legacy quiet hold
+stepper.setPrecisionTrimParams(0.012f, 0.022f, 1.0f, 1.0f, 15.0f);
+                                              // deadband, exit, enter, ramp %/s, max %
+stepper.setHoldBand(0.35f, 0.50f);            // legacy quiet hold band (trim off)
+stepper.setHoldBandSpeed(5.0f, 10.0f);        // legacy quiet hold speed gates (deg/s)
 stepper.setTorque(percent);                   // torque-only mode, +/-100 %
 stepper.setCoggingComp(true);                 // enable loaded compensation table
 stepper.setCoggingEntry(idx, value);          // load 2048-entry table (0.01 %/LSB)
