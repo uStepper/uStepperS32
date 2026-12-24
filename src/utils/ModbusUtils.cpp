@@ -20,6 +20,7 @@ float ModbusUtils::lastAbsTarget = 0.0f;
 bool ModbusUtils::absTargetValid = false;
 
 uint16_t ModbusUtils::shadowBrakeMode = 0;
+bool ModbusUtils::freewheelActive = false;
 uint16_t ModbusUtils::shadowLoopMode = 0;
 uint16_t ModbusUtils::shadowRunCurrent = 0;
 float ModbusUtils::shadowMaxAccel = 0.0f;
@@ -99,6 +100,7 @@ void ModbusUtils::modbusEnable(UstepperS32 *stepper, uint8_t id, uint32_t baud, 
     mb.Hreg(23, 0); // compliant stop/hold command (auto-clears)
     mb.Hreg(49, 0); // zero-position command (auto-clears)
     mb.Hreg(51, 0); // clear-fault command (auto-clears)
+    initExtended(stepper, torqueMode);
 
     commandState = CMD_STATE_IDLE;
     previousMode = 0xFF;
@@ -109,6 +111,7 @@ void ModbusUtils::modbusEnable(UstepperS32 *stepper, uint8_t id, uint32_t baud, 
     // Shadow copies start equal to the current register content, so the first
     // handleModbus() call does not apply anything until a master writes a register.
     shadowBrakeMode = mb.Hreg(16);
+    freewheelActive = false;
     shadowLoopMode = mb.Hreg(22);
     shadowRunCurrent = mb.Hreg(24);
     shadowMaxAccel = readFloatAt(18);
@@ -176,9 +179,26 @@ void ModbusUtils::handleModbus(UstepperS32 *stepper) {
                 commandState = CMD_STATE_IDLE;
                 // Hold the current shaft position when entering compliant
                 // position control from open/closed loop (the two modes use
-                // opposite angle sign conventions).
-                if (requested == LOOP_COMPLIANT && currentLoop <= LOOP_CLOSED) {
-                    writeFloatAt(8, stepper->getPositionDeg());
+                // opposite angle sign conventions). resume() no longer
+                // energises outputs automatically, so enable them here after
+                // preloading the current position. Latched faults still refuse
+                // the enable inside enableTorqueOutputs().
+                if (requested == LOOP_COMPLIANT) {
+                    float current = stepper->getPositionDeg();
+                    stepper->setPosition(current);
+                    writeFloatAt(8, current);
+                    if (!stepper->torque.isOutputsEnabled()) {
+                        // Immediate preload -> enable path: preserve the
+                        // tracking just established by resume().
+                        stepper->torque.enableOutputs();
+                    }
+                    if (stepper->torque.isOutputsEnabled()) freewheelActive = false;
+                } else if (requested == LOOP_DIRECT_TORQUE) {
+                    if (!stepper->torque.isOutputsEnabled()) {
+                        stepper->enableTorqueOutputs(); // fresh tracking/reference
+                    }
+                    stepper->setTorque(0.0f);
+                    if (stepper->torque.isOutputsEnabled()) freewheelActive = false;
                 }
             } else if (!legacyDirect) {
                 // Unsupported on this firmware (e.g. standard NORMAL-only sketch):
@@ -242,7 +262,10 @@ void ModbusUtils::handleModbus(UstepperS32 *stepper) {
             writeFloatAt(60, 0.0f);
             writeFloatAt(62, 0.0f);
             writeFloatAt(64, 0.0f);
-            mb.Hreg(66, 0);
+            // Keep bit0 (torque ready) visible while the drive is in
+            // open/closed loop: the sketch stays TORQUE-calibrated and the
+            // GUI needs this to offer Spring/Force after switching back.
+            mb.Hreg(66, stepper->isTorqueReady() ? 0x0001 : 0);
             mb.Hreg(67, (uint16_t)stepper->getTorqueFault());
             mb.Hreg(68, 0);
             mb.Hreg(69, (uint16_t)stepper->getElectricalCalibrationFault());
@@ -260,6 +283,13 @@ void ModbusUtils::handleModbus(UstepperS32 *stepper) {
             opModeReg = mb.Hreg(17);
         } else if (brakeMode <= HARDBRAKE) {
             stepper->setBrakeMode((uint8_t)brakeMode);
+            if (brakeMode == FREEWHEELBRAKE) {
+                freewheelActive = true;
+            } else if (!(stepper->mode == TORQUE && stepper->torqueReady)) {
+                // Cool/hard brake in the step/dir driver is an active brake.
+                // In TORQUE modes these values are ignored, so preserve state.
+                freewheelActive = false;
+            }
         }
     }
 
@@ -403,9 +433,23 @@ void ModbusUtils::handleModbus(UstepperS32 *stepper) {
     if (outputsCmd != shadowOutputs) {
         if (torqueMode) {
             if (outputsCmd != 0) {
+                // Establish outputs from a fresh tracking reference first, then
+                // hold the actual current position (or zero torque) so stale
+                // coordinates after a freewheel/fault can never cause a jump.
                 stepper->enableTorqueOutputs();
+                if (stepper->torque.isOutputsEnabled()) {
+                    if (stepper->getLoopMode() == LOOP_COMPLIANT) {
+                        float current = stepper->getPositionDeg();
+                        stepper->setPosition(current);
+                        writeFloatAt(8, current);
+                    } else if (stepper->getLoopMode() == LOOP_DIRECT_TORQUE) {
+                        stepper->setTorque(0.0f);
+                    }
+                    freewheelActive = false;
+                }
             } else {
                 stepper->freewheelTorque();
+                freewheelActive = true;
             }
         }
     }
@@ -422,6 +466,14 @@ void ModbusUtils::handleModbus(UstepperS32 *stepper) {
         // DROPIN is controlled by the external STEP/DIR pins; ignore Modbus motion.
         return;
     }
+
+    // Extended profile block: live target streaming, buffered trajectories and
+    // locally evaluated inputs. It returns true while it owns motion, in which
+    // case the legacy operation-mode processing below must not overwrite it.
+    if (handleExtended(stepper, torqueMode, dropinMode)) {
+        return;
+    }
+    opModeReg = mb.Hreg(17);
 
     // Direct torque loop mode (3): registers 47/48 command the torque directly;
     // the motion operation mode is ignored until the loop mode is changed.
@@ -485,23 +537,31 @@ void ModbusUtils::handleModbus(UstepperS32 *stepper) {
     }
 
     float receivedValue = (mode == 4) ? readFloatAt(47) : registersToFloat(mode);
+    float legacyMaxRpm = 500.0f;
+    if (stepper->fullSteps > 0 && stepper->maxVelocityFPS > 0.0f) {
+        legacyMaxRpm = stepper->maxVelocityFPS * 60.0f / (float)stepper->fullSteps;
+    }
 
     switch (mode) {
         case 0: // absolute angle: continuous in TORQUE, change-triggered in open/closed loop
             if (isValidFloat(receivedValue)) {
+                // Legacy absolute targets share the extended ±36000° bound.
+                float target = receivedValue;
+                if (target > 36000.0f) target = 36000.0f;
+                if (target < -36000.0f) target = -36000.0f;
                 if (torqueMode) {
-                    stepper->moveToAngle(receivedValue);
-                } else if (!absTargetValid || receivedValue != lastAbsTarget) {
+                    stepper->moveToAngle(target);
+                } else if (!absTargetValid || target != lastAbsTarget) {
                     // One-shot absolute move. The angle reference follows the
                     // active shaft-direction convention (unified torque
                     // convention uses -encoder_angle_moved; standard
                     // orientation uses encoder_angle_moved).
-                    lastAbsTarget = receivedValue;
+                    lastAbsTarget = target;
                     absTargetValid = true;
                     float currentAngle = stepper->closedLoopMeasuredInvert
                                              ? -stepper->encoder.getAngleMoved()
                                              : stepper->encoder.getAngleMoved();
-                    float delta = receivedValue - currentAngle;
+                    float delta = target - currentAngle;
                     if (fabsf(delta) > 0.001f) {
                         stepper->moveAngle(delta);
                     }
@@ -509,28 +569,39 @@ void ModbusUtils::handleModbus(UstepperS32 *stepper) {
             }
             break;
 
-        case 1: // setRPM - continuous mode, validated float (clamped in library)
+        case 1: // setRPM - continuous mode, clamped to the configured maximum velocity
             if (isValidFloat(receivedValue)) {
-                stepper->setRPM(receivedValue);
+                float rpm = receivedValue;
+                if (rpm > legacyMaxRpm) rpm = legacyMaxRpm;
+                if (rpm < -legacyMaxRpm) rpm = -legacyMaxRpm;
+                stepper->setRPM(rpm);
             }
             break;
 
         case 2: // moveSteps - new command executes once
             if (hasNewCommand && isValidFloat(receivedValue) && receivedValue != 0.0f) {
-                if (receivedValue > 2.0e9f) receivedValue = 2.0e9f;
-                if (receivedValue < -2.0e9f) receivedValue = -2.0e9f;
+                // ±5,000,000 microsteps avoids int32 overflow while covering
+                // about ±97 turns at 256 microsteps (within the ±36000° bound).
+                if (receivedValue > 5000000.0f) receivedValue = 5000000.0f;
+                if (receivedValue < -5000000.0f) receivedValue = -5000000.0f;
                 stepper->moveSteps((int32_t)receivedValue);
             }
             if (commandState == CMD_STATE_EXECUTING) {
                 if (stepper->getMotorState() == 0 || mb.Hreg(17) != 2) {
                     mb.Hreg(regPairs[2][0], 0);
                     mb.Hreg(regPairs[2][1], 0);
+                    // Zero the stored sequence too so repeating the same value
+                    // after completion is detected as a new command.
+                    lastCommandSeq[seqBase] = 0;
+                    lastCommandSeq[seqBase + 1] = 0;
                     commandState = CMD_STATE_IDLE;
                 }
                 // Timeout protection - prevent infinite waiting (10 second timeout)
                 if ((uint32_t)(millis() - lastCommandTime) > 10000UL) {
                     mb.Hreg(regPairs[2][0], 0);
                     mb.Hreg(regPairs[2][1], 0);
+                    lastCommandSeq[seqBase] = 0;
+                    lastCommandSeq[seqBase + 1] = 0;
                     commandState = CMD_STATE_IDLE;
                 }
             }
@@ -538,18 +609,25 @@ void ModbusUtils::handleModbus(UstepperS32 *stepper) {
 
         case 3: // moveAngle - new command executes once
             if (hasNewCommand && isValidFloat(receivedValue) && receivedValue != 0.0f) {
-                stepper->moveAngle(receivedValue);
+                float delta = receivedValue;
+                if (delta > 36000.0f) delta = 36000.0f;
+                if (delta < -36000.0f) delta = -36000.0f;
+                stepper->moveAngle(delta);
             }
             if (commandState == CMD_STATE_EXECUTING) {
                 if (stepper->getMotorState() == 0 || mb.Hreg(17) != 3) {
                     mb.Hreg(regPairs[3][0], 0);
                     mb.Hreg(regPairs[3][1], 0);
+                    lastCommandSeq[seqBase] = 0;
+                    lastCommandSeq[seqBase + 1] = 0;
                     commandState = CMD_STATE_IDLE;
                 }
                 // Timeout protection - prevent infinite waiting (10 second timeout)
                 if ((uint32_t)(millis() - lastCommandTime) > 10000UL) {
                     mb.Hreg(regPairs[3][0], 0);
                     mb.Hreg(regPairs[3][1], 0);
+                    lastCommandSeq[seqBase] = 0;
+                    lastCommandSeq[seqBase + 1] = 0;
                     commandState = CMD_STATE_IDLE;
                 }
             }
@@ -557,7 +635,10 @@ void ModbusUtils::handleModbus(UstepperS32 *stepper) {
 
         case 4: // direct torque command (TORQUE mode only) - continuous
             if (torqueMode && isValidFloat(receivedValue)) {
-                stepper->setTorque(receivedValue);
+                float torque = receivedValue;
+                if (torque > 100.0f) torque = 100.0f;
+                if (torque < -100.0f) torque = -100.0f;
+                stepper->setTorque(torque);
             }
             break;
     }
@@ -578,13 +659,20 @@ void ModbusUtils::applyCompliantStop(UstepperS32 *stepper) {
     if (stepper == nullptr) {
         return;
     }
-    if (!stepper->stopCompliant()) {
-        return;
-    }
-    // stopCompliant leaves the drive in compliant loop mode holding the
-    // current position. Sync the Modbus mirrors and switch Operation Mode to
-    // Absolute Angle with the target at the held position so continuous mode
-    // processing does not immediately resume an old command/target.
+    // Any explicit stop also ends live streaming and trajectory playback so
+    // they cannot resume on the next loop iteration.
+    clearExtendedMotion(stepper);
+    // On a TORQUE-calibrated sketch this enters compliant hold. On a normal
+    // sketch it performs stop(HARD) and returns false; the mirror/mode sync
+    // below must still run, otherwise a legacy speed command (mode 1) would
+    // immediately call setRPM() again with the old register-10 value.
+    stepper->stopCompliant();
+    // An explicit Stop/Hold ends freewheel intent: it may energise compliant
+    // hold (subject to latched faults).
+    freewheelActive = false;
+    // Sync the mirrors and switch Operation Mode to Absolute Angle with the
+    // target at the current position so legacy processing cannot resume an old
+    // command/target.
     uint16_t actualLoop = stepper->getLoopMode();
     if (mb.Hreg(22) != actualLoop) {
         mb.Hreg(22, actualLoop);
@@ -592,10 +680,745 @@ void ModbusUtils::applyCompliantStop(UstepperS32 *stepper) {
     loopModeRequested = (uint8_t)actualLoop;
     shadowLoopMode = actualLoop;
     mb.Hreg(17, 0);
-    writeFloatAt(8, stepper->torque.getTargetAngleDeg());
+    if (stepper->mode == TORQUE && stepper->torqueReady) {
+        writeFloatAt(8, stepper->torque.getPositionDeg());
+    } else {
+        float currentAngle = stepper->closedLoopMeasuredInvert
+                                 ? -stepper->encoder.getAngleMoved()
+                                 : stepper->encoder.getAngleMoved();
+        writeFloatAt(8, currentAngle);
+        lastAbsTarget = currentAngle;
+    }
     previousMode = 0xFF;
     commandState = CMD_STATE_IDLE;
     absTargetValid = false;
+    // Stop also re-arms one-shot legacy commands so repeating the same value
+    // after a stop works.
+    for (uint8_t i = 0; i < 4; i++) {
+        lastCommandSeq[i] = 0;
+        mb.Hreg(12 + i, 0);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Extended profile (registers 70..127): streamed targets, buffered
+// trajectories and local inputs. Kept in this file so the legacy register map
+// and its state machine remain unchanged.
+// ---------------------------------------------------------------------------
+namespace {
+
+struct ExtInputState {
+    uint16_t cfgShadow = 0;
+    uint16_t eventCounter = 0;
+    bool stable = false;
+    bool candidate = false;
+    bool haveState = false;
+    uint32_t changedAt = 0;
+};
+
+struct ExtState {
+    bool initialized = false;
+
+    // Live target stream
+    uint16_t streamControlShadow = 0;
+    uint16_t streamSeqShadow = 0;
+    bool streamTargetValid = false;
+    float streamTarget = 0.0f;
+    bool streamActive = false;
+    uint32_t streamLastMs = 0;
+    uint32_t streamTimeoutMs = 300;
+    uint16_t streamStatus = 0;
+    uint16_t streamEpoch = 0;
+
+    // Results
+    uint16_t lastResult = 0;
+    uint16_t lastOpcode = 0;
+
+    // Inputs (D0, D1, D7, D8 on the S32 shield headers)
+    ExtInputState inputs[MODBUS_INPUT_COUNT];
+    bool gateClosed = false;
+    bool holdLatched = false;
+
+    // Trajectory playback
+    uint16_t trajState = 0;
+    uint16_t trajTotal = 0;
+    uint16_t trajConsumed = 0;
+    uint16_t trajUnderruns = 0;
+    uint16_t trajLastError = 0;
+    uint16_t trajSampleMs = 50;
+    float trajBuffer[MODBUS_TRAJ_CAPACITY];
+    uint8_t trajHead = 0;
+    uint8_t trajTail = 0;
+    uint16_t trajCount = 0;
+    uint16_t trajSampleSeqShadow = 0;
+    bool trajHasPrev = false;
+    bool trajHasNext = false;
+    float trajPrev = 0.0f;
+    float trajNext = 0.0f;
+    uint32_t trajAccumMs = 0;
+    uint32_t trajLastTickMs = 0;
+    uint32_t trajLastApplyMs = 0;
+};
+
+ExtState ext;
+
+const uint8_t kInputPins[MODBUS_INPUT_COUNT] = {0, 1, 7, 8};
+
+inline void trajClearQueue() {
+    ext.trajHead = 0;
+    ext.trajTail = 0;
+    ext.trajCount = 0;
+    ext.trajHasNext = false;
+}
+
+inline void trajPush(float value) {
+    if (ext.trajCount >= MODBUS_TRAJ_CAPACITY) {
+        return;
+    }
+    ext.trajBuffer[ext.trajTail] = value;
+    ext.trajTail = (uint8_t)((ext.trajTail + 1) % MODBUS_TRAJ_CAPACITY);
+    ext.trajCount++;
+}
+
+inline bool trajPop(float &value) {
+    if (ext.trajCount == 0) {
+        return false;
+    }
+    value = ext.trajBuffer[ext.trajHead];
+    ext.trajHead = (uint8_t)((ext.trajHead + 1) % MODBUS_TRAJ_CAPACITY);
+    ext.trajCount--;
+    return true;
+}
+
+inline bool trajPeek(float &value) {
+    if (ext.trajCount == 0) {
+        return false;
+    }
+    value = ext.trajBuffer[ext.trajHead];
+    return true;
+}
+
+} // namespace
+
+void ModbusUtils::initExtended(UstepperS32 *stepper, bool torqueCapable) {
+    ext = ExtState{};
+
+    for (uint16_t a = MODBUS_REG_PROFILE; a < MODBUS_REG_COUNT; a++) {
+        mb.Hreg(a, 0);
+    }
+
+    uint16_t caps = MODBUS_CAP_STREAM | MODBUS_CAP_TRAJECTORY |
+                    MODBUS_CAP_IO | MODBUS_CAP_STREAM_MODES;
+    if (torqueCapable) {
+        caps |= MODBUS_CAP_TORQUE;
+    }
+
+    mb.Hreg(MODBUS_REG_PROFILE, MODBUS_PROFILE_VERSION);
+    mb.Hreg(MODBUS_REG_CAPABILITIES, caps);
+    mb.Hreg(MODBUS_REG_STREAM_STATUS, 0);
+    mb.Hreg(MODBUS_REG_STREAM_EPOCH, 0);
+    mb.Hreg(MODBUS_REG_LAST_RESULT, MODBUS_RESULT_OK);
+    mb.Hreg(MODBUS_REG_LAST_OPCODE, 0);
+    mb.Hreg(MODBUS_REG_INPUT_STATES, 0);
+    mb.Hreg(MODBUS_REG_STREAM_TIMEOUT, (uint16_t)ext.streamTimeoutMs);
+    for (uint8_t i = 0; i < MODBUS_INPUT_COUNT; i++) {
+        mb.Hreg(MODBUS_REG_INPUT_BASE + i * 2, 0);
+        mb.Hreg(MODBUS_REG_INPUT_BASE + i * 2 + 1, 0);
+    }
+    mb.Hreg(MODBUS_REG_TRAJ_STATE, 0);
+    mb.Hreg(MODBUS_REG_TRAJ_FILL, 0);
+    mb.Hreg(MODBUS_REG_TRAJ_CAPACITY, MODBUS_TRAJ_CAPACITY);
+    mb.Hreg(MODBUS_REG_TRAJ_TOTAL, 0);
+    mb.Hreg(MODBUS_REG_TRAJ_CONSUMED, 0);
+    mb.Hreg(MODBUS_REG_TRAJ_UNDERRUNS, 0);
+    mb.Hreg(MODBUS_REG_TRAJ_LAST_ERROR, 0);
+    mb.Hreg(MODBUS_REG_TRAJ_SAMPLE_MS, 50);
+
+    ext.initialized = true;
+}
+
+void ModbusUtils::clearExtendedMotion(UstepperS32 *stepper) {
+    (void)stepper;
+    ext.streamActive = false;
+    ext.streamControlShadow = 0;
+    ext.streamSeqShadow = 0;
+    ext.streamTargetValid = false;
+    ext.streamStatus = 0;
+
+    ext.trajState = 0;
+    ext.trajConsumed = 0;
+    ext.trajHasPrev = false;
+    ext.trajAccumMs = 0;
+    trajClearQueue();
+
+    mb.Hreg(MODBUS_REG_STREAM_CONTROL, 0);
+    mb.Hreg(MODBUS_REG_STREAM_STATUS, 0);
+    mb.Hreg(MODBUS_REG_TRAJ_CONTROL, 0);
+    mb.Hreg(MODBUS_REG_TRAJ_STATE, 0);
+    mb.Hreg(MODBUS_REG_TRAJ_FILL, 0);
+    mb.Hreg(MODBUS_REG_TRAJ_CONSUMED, 0);
+}
+
+bool ModbusUtils::handleExtended(UstepperS32 *stepper, bool torqueMode, bool dropinMode) {
+    if (!ext.initialized || stepper == nullptr || dropinMode) {
+        return false;
+    }
+
+    const uint32_t now = millis();
+
+    // Stop streaming/playback first, then hold the current shaft position.
+    // If the torque outputs were explicitly released (freewheel), never let a
+    // watchdog or input hold re-energise the motor: just end extended motion.
+    auto stopAndHold = [&]() {
+        const bool outputsReleased = (stepper->mode == TORQUE) && stepper->torqueReady &&
+                                     !stepper->torque.isOutputsEnabled();
+        // Only an explicit freewheel (brake command, outputs-off command or
+        // Freewheel button) suppresses the hold. Register 16 defaults to 0,
+        // so it must NOT be used as the indicator by itself: otherwise normal
+        // operation would always look freewheeled and direct torque release
+        // would leave torque running instead of entering compliant hold.
+        const bool freewheelRequested = freewheelActive || outputsReleased;
+        if (freewheelRequested) {
+            clearExtendedMotion(stepper);
+            mb.Hreg(17, 0);
+            if (stepper->mode == TORQUE && stepper->torqueReady) {
+                writeFloatAt(8, stepper->torque.getPositionDeg());
+            } else {
+                stepper->stop(FREEWHEELBRAKE);
+                float currentAngle = stepper->closedLoopMeasuredInvert
+                                         ? -stepper->encoder.getAngleMoved()
+                                         : stepper->encoder.getAngleMoved();
+                writeFloatAt(8, currentAngle);
+            }
+        } else {
+            applyCompliantStop(stepper);
+            mb.Hreg(17, 0);
+            if (stepper->mode != TORQUE && stepper->fullSteps > 0) {
+                float currentAngle = stepper->closedLoopMeasuredInvert
+                                         ? -stepper->encoder.getAngleMoved()
+                                         : stepper->encoder.getAngleMoved();
+                writeFloatAt(8, currentAngle);
+            }
+        }
+        previousMode = 0xFF;
+        commandState = CMD_STATE_IDLE;
+        absTargetValid = false;
+    };
+
+    auto applyPositionTarget = [&](float target) {
+        if (isValidFloat(target)) {
+            stepper->moveToAngle(target);
+            // Keep the standard absolute-target register coherent with the
+            // extended engine. In TORQUE mode the legacy mode-0 handler uses
+            // register 8 continuously; without this, finishing a stream or
+            // trajectory would snap back to the stale target.
+            writeFloatAt(8, target);
+        }
+    };
+
+    // --- Inputs are evaluated locally, independent of WiFi/Modbus polling. ---
+    uint16_t inputMask = 0;
+    bool gateNow = false;
+    for (uint8_t i = 0; i < MODBUS_INPUT_COUNT; i++) {
+        ExtInputState &in = ext.inputs[i];
+        const uint16_t cfg = mb.Hreg(MODBUS_REG_INPUT_BASE + i * 2);
+        const bool enabled = (cfg & 0x0001) != 0;
+        const bool activeLow = (cfg & 0x0002) != 0;
+        const uint8_t action = (uint8_t)((cfg >> 2) & 0x07);
+        const uint16_t debounce = (uint16_t)(cfg >> 7);
+
+        if (cfg != in.cfgShadow) {
+            in.cfgShadow = cfg;
+            if (enabled) {
+                // Active-low switches to GND need a pull-up. Active-high
+                // inputs use a pull-down so an unconnected pin is inactive.
+                pinMode(kInputPins[i], activeLow ? INPUT_PULLUP : INPUT_PULLDOWN);
+            } else {
+                pinMode(kInputPins[i], INPUT);
+            }
+            in.haveState = false;
+        }
+
+        if (!enabled) {
+            in.stable = false;
+            in.candidate = false;
+            in.haveState = false;
+            if (action == MODBUS_INPUT_ACTION_GATE) {
+                // not counted below when disabled
+            }
+            continue;
+        }
+
+        const int level = digitalRead(kInputPins[i]);
+        const bool active = activeLow ? (level == LOW) : (level == HIGH);
+
+        if (!in.haveState) {
+            in.haveState = true;
+            in.stable = active;
+            in.candidate = active;
+            in.changedAt = now;
+        } else if (active != in.candidate) {
+            in.candidate = active;
+            in.changedAt = now;
+        }
+
+        if (in.candidate != in.stable && (uint32_t)(now - in.changedAt) >= debounce) {
+            const bool becameActive = in.candidate;
+            in.stable = in.candidate;
+            if (becameActive) {
+                if (action == MODBUS_INPUT_ACTION_PAUSE ||
+                    action == MODBUS_INPUT_ACTION_REPLAY) {
+                    in.eventCounter++;
+                    mb.Hreg(MODBUS_REG_INPUT_BASE + i * 2 + 1, in.eventCounter);
+                }
+            }
+        }
+
+        if (in.stable) {
+            inputMask |= (uint16_t)(1u << i);
+        }
+        if (action == MODBUS_INPUT_ACTION_GATE && !in.stable) {
+            gateNow = true;
+        }
+    }
+    mb.Hreg(MODBUS_REG_INPUT_STATES, inputMask);
+
+    // Hold inputs latch while the contact is active. The latch starts on the
+    // first active state (even if it was already closed when configured) and
+    // blocks new streams/replays until the contact is released. The event
+    // counter lets the ESP32 clear its local stream/playback ownership.
+    bool holdNow = false;
+    for (uint8_t i = 0; i < MODBUS_INPUT_COUNT; i++) {
+        const uint16_t cfg = mb.Hreg(MODBUS_REG_INPUT_BASE + i * 2);
+        if ((cfg & 0x0001) && (((cfg >> 2) & 0x07) == MODBUS_INPUT_ACTION_HOLD) &&
+            ext.inputs[i].stable) {
+            holdNow = true;
+        }
+    }
+    if (holdNow && !ext.holdLatched) {
+        stopAndHold();
+        for (uint8_t i = 0; i < MODBUS_INPUT_COUNT; i++) {
+            const uint16_t cfg = mb.Hreg(MODBUS_REG_INPUT_BASE + i * 2);
+            if ((cfg & 0x0001) && (((cfg >> 2) & 0x07) == MODBUS_INPUT_ACTION_HOLD) &&
+                ext.inputs[i].stable) {
+                ext.inputs[i].eventCounter++;
+                mb.Hreg(MODBUS_REG_INPUT_BASE + i * 2 + 1, ext.inputs[i].eventCounter);
+            }
+        }
+        ext.lastOpcode = MODBUS_EXT_OPCODE_INPUT;
+        ext.lastResult = MODBUS_RESULT_OK;
+        mb.Hreg(MODBUS_REG_LAST_OPCODE, ext.lastOpcode);
+        mb.Hreg(MODBUS_REG_LAST_RESULT, ext.lastResult);
+    }
+    ext.holdLatched = holdNow;
+
+    if (gateNow && !ext.gateClosed) {
+        stopAndHold();
+        ext.lastOpcode = MODBUS_EXT_OPCODE_INPUT;
+        ext.lastResult = MODBUS_RESULT_GATE_CLOSED;
+        mb.Hreg(MODBUS_REG_LAST_OPCODE, ext.lastOpcode);
+        mb.Hreg(MODBUS_REG_LAST_RESULT, ext.lastResult);
+    }
+    ext.gateClosed = gateNow;
+
+    // --- Live target stream (registers 100..104). ---
+    uint16_t timeoutReg = mb.Hreg(MODBUS_REG_STREAM_TIMEOUT);
+    if (timeoutReg < 50) {
+        timeoutReg = 50;
+    } else if (timeoutReg > 5000) {
+        timeoutReg = 5000;
+    }
+    ext.streamTimeoutMs = timeoutReg;
+
+    const uint16_t streamControl = mb.Hreg(MODBUS_REG_STREAM_CONTROL);
+    if (streamControl != ext.streamControlShadow) {
+        ext.streamControlShadow = streamControl;
+        if (streamControl == 0) {
+            if (ext.streamActive) {
+                stopAndHold();
+            }
+            ext.streamStatus = 0;
+            mb.Hreg(MODBUS_REG_STREAM_STATUS, 0);
+        } else if (streamControl >= 1 && streamControl <= 3) {
+            uint16_t reject = MODBUS_RESULT_OK;
+            if (ext.holdLatched) {
+                reject = MODBUS_RESULT_HOLD_ACTIVE;
+            } else if (ext.gateClosed) {
+                reject = MODBUS_RESULT_GATE_CLOSED;
+            } else if (ext.trajState == 2 || ext.trajState == 3) {
+                reject = MODBUS_RESULT_BUSY;
+            } else if (streamControl == 3) {
+                if (!torqueMode || stepper->getLoopMode() != LOOP_DIRECT_TORQUE) {
+                    reject = MODBUS_RESULT_UNAVAILABLE;
+                }
+            } else if (stepper->getLoopMode() == LOOP_DIRECT_TORQUE) {
+                reject = MODBUS_RESULT_UNAVAILABLE;
+            }
+
+            if (reject != MODBUS_RESULT_OK) {
+                ext.streamActive = false;
+                ext.streamStatus = 3;
+                ext.lastOpcode = MODBUS_EXT_OPCODE_STREAM;
+                ext.lastResult = reject;
+                mb.Hreg(MODBUS_REG_STREAM_CONTROL, 0);
+                mb.Hreg(MODBUS_REG_STREAM_STATUS, 3);
+                mb.Hreg(MODBUS_REG_LAST_OPCODE, ext.lastOpcode);
+                mb.Hreg(MODBUS_REG_LAST_RESULT, reject);
+                ext.streamControlShadow = 0;
+                ext.streamSeqShadow = mb.Hreg(MODBUS_REG_STREAM_SEQ);
+            } else {
+                // A stream takes over from an armed, not-yet-started job.
+                if (ext.trajState == 1) {
+                    ext.trajState = 0;
+                    ext.trajConsumed = 0;
+                    ext.trajHasPrev = false;
+                    trajClearQueue();
+                    mb.Hreg(MODBUS_REG_TRAJ_STATE, 0);
+                    mb.Hreg(MODBUS_REG_TRAJ_FILL, 0);
+                    mb.Hreg(MODBUS_REG_TRAJ_CONSUMED, 0);
+                }
+                ext.streamActive = true;
+                ext.streamStatus = 1;
+                ext.streamLastMs = now;
+                ext.streamSeqShadow = mb.Hreg(MODBUS_REG_STREAM_SEQ);
+                ext.streamTargetValid = false;
+                ext.streamEpoch++;
+                ext.lastOpcode = MODBUS_EXT_OPCODE_STREAM;
+                ext.lastResult = MODBUS_RESULT_OK;
+                mb.Hreg(MODBUS_REG_STREAM_STATUS, 1);
+                mb.Hreg(MODBUS_REG_STREAM_EPOCH, ext.streamEpoch);
+                mb.Hreg(MODBUS_REG_LAST_OPCODE, ext.lastOpcode);
+                mb.Hreg(MODBUS_REG_LAST_RESULT, ext.lastResult);
+                mb.Hreg(17, 0);
+                previousMode = 0xFF;
+                commandState = CMD_STATE_IDLE;
+                absTargetValid = false;
+            }
+        } else {
+            ext.streamActive = false;
+            ext.streamStatus = 3;
+            ext.lastOpcode = MODBUS_EXT_OPCODE_STREAM;
+            ext.lastResult = MODBUS_RESULT_INVALID;
+            mb.Hreg(MODBUS_REG_STREAM_CONTROL, 0);
+            mb.Hreg(MODBUS_REG_STREAM_STATUS, 3);
+            mb.Hreg(MODBUS_REG_LAST_OPCODE, ext.lastOpcode);
+            mb.Hreg(MODBUS_REG_LAST_RESULT, ext.lastResult);
+            ext.streamControlShadow = 0;
+        }
+    }
+
+    if (ext.streamActive) {
+        bool applyNow = false;
+        const uint16_t seq = mb.Hreg(MODBUS_REG_STREAM_SEQ);
+        if (seq != ext.streamSeqShadow) {
+            ext.streamSeqShadow = seq;
+            ext.streamLastMs = now;
+            applyNow = true;
+        }
+        const float rawTarget = readFloatAt(MODBUS_REG_STREAM_TARGET);
+        float maxRpm = 500.0f;
+        if (stepper->fullSteps > 0 && stepper->maxVelocityFPS > 0.0f) {
+            maxRpm = stepper->maxVelocityFPS * 60.0f / (float)stepper->fullSteps;
+        }
+        const bool targetFinite = isValidFloat(rawTarget);
+        // Validate the target on every refresh, not only on the first value.
+        // A NaN/Inf/out-of-range update must reject the stream instead of
+        // silently re-applying the previous target.
+        bool targetAcceptable = targetFinite;
+        if (targetAcceptable) {
+            if (streamControl == 1) {
+                targetAcceptable = fabsf(rawTarget) <= 36000.0f;
+            } else if (streamControl == 2) {
+                targetAcceptable = fabsf(rawTarget) <= 1.0e6f;
+            } else {
+                targetAcceptable = fabsf(rawTarget) <= 100.0f;
+            }
+        }
+        if (targetFinite && (!ext.streamTargetValid || rawTarget != ext.streamTarget)) {
+            ext.streamTarget = rawTarget;
+            ext.streamTargetValid = true;
+            ext.streamLastMs = now;
+            applyNow = true;
+        }
+
+        if (applyNow) {
+            if (!targetAcceptable || !ext.streamTargetValid) {
+                stopAndHold();
+                ext.streamStatus = 3;
+                ext.lastResult = MODBUS_RESULT_INVALID;
+                mb.Hreg(MODBUS_REG_STREAM_CONTROL, 0);
+                mb.Hreg(MODBUS_REG_STREAM_STATUS, 3);
+                mb.Hreg(MODBUS_REG_LAST_OPCODE, MODBUS_EXT_OPCODE_STREAM);
+                mb.Hreg(MODBUS_REG_LAST_RESULT, ext.lastResult);
+                ext.streamControlShadow = 0;
+            } else if (streamControl == 2) {
+                // setRPM() only clamps to the driver register range; enforce
+                // the configured maximum velocity for external masters too.
+                float rpm = ext.streamTarget;
+                if (rpm > maxRpm) rpm = maxRpm;
+                if (rpm < -maxRpm) rpm = -maxRpm;
+                stepper->setRPM(rpm);
+            } else if (streamControl == 3) {
+                float torque = ext.streamTarget;
+                if (torque > 100.0f) torque = 100.0f;
+                if (torque < -100.0f) torque = -100.0f;
+                stepper->setTorque(torque);
+            } else {
+                float position = ext.streamTarget;
+                if (position > 36000.0f) position = 36000.0f;
+                if (position < -36000.0f) position = -36000.0f;
+                applyPositionTarget(position);
+            }
+        }
+
+        if (ext.streamActive && (uint32_t)(now - ext.streamLastMs) > ext.streamTimeoutMs) {
+            const bool wasPosition = (streamControl == 1);
+            stopAndHold();
+            ext.streamStatus = 2;
+            ext.lastResult = MODBUS_RESULT_OK;
+            mb.Hreg(MODBUS_REG_STREAM_CONTROL, 0);
+            mb.Hreg(MODBUS_REG_STREAM_STATUS, 2);
+            if (!wasPosition) {
+                // Speed/torque automatically hold the current position.
+            }
+            ext.streamControlShadow = 0;
+        }
+    }
+
+    // --- Buffered position trajectory (registers 110..123). ---
+    uint16_t interval = mb.Hreg(MODBUS_REG_TRAJ_SAMPLE_MS);
+    if (interval < 10) {
+        interval = 10;
+    } else if (interval > 1000) {
+        interval = 1000;
+    }
+    ext.trajSampleMs = interval;
+
+    auto setTrajError = [&](uint16_t result) {
+        ext.lastOpcode = MODBUS_EXT_OPCODE_TRAJ;
+        ext.lastResult = result;
+        ext.trajLastError = result;
+        mb.Hreg(MODBUS_REG_TRAJ_LAST_ERROR, ext.trajLastError);
+        mb.Hreg(MODBUS_REG_LAST_OPCODE, ext.lastOpcode);
+        mb.Hreg(MODBUS_REG_LAST_RESULT, result);
+    };
+
+    const uint16_t trajCmd = mb.Hreg(MODBUS_REG_TRAJ_CONTROL);
+    if (trajCmd != 0) {
+        // Commands are one-shot; always clear the register.
+        mb.Hreg(MODBUS_REG_TRAJ_CONTROL, 0);
+        ext.trajLastTickMs = now;
+
+        if (trajCmd == 1) { // arm / clear
+            if (ext.streamActive) {
+                setTrajError(MODBUS_RESULT_BUSY);
+            } else {
+                if (ext.trajState == 2 || ext.trajState == 3) {
+                    stopAndHold();
+                }
+                ext.trajState = 1;
+                ext.trajConsumed = 0;
+                ext.trajUnderruns = 0;
+                ext.trajAccumMs = 0;
+                ext.trajHasPrev = false;
+                ext.trajLastError = 0;
+                // Start from the sequence currently in the write window so a
+                // stale value from the previous job is never enqueued after arm.
+                ext.trajSampleSeqShadow = mb.Hreg(MODBUS_REG_TRAJ_SAMPLE + 2);
+                trajClearQueue();
+                mb.Hreg(MODBUS_REG_TRAJ_TOTAL, 0);
+                mb.Hreg(MODBUS_REG_TRAJ_STATE, 1);
+                mb.Hreg(MODBUS_REG_TRAJ_FILL, 0);
+                mb.Hreg(MODBUS_REG_TRAJ_CONSUMED, 0);
+                mb.Hreg(MODBUS_REG_TRAJ_UNDERRUNS, 0);
+                mb.Hreg(MODBUS_REG_TRAJ_LAST_ERROR, 0);
+                ext.lastOpcode = MODBUS_EXT_OPCODE_TRAJ;
+                ext.lastResult = MODBUS_RESULT_OK;
+                mb.Hreg(MODBUS_REG_LAST_OPCODE, ext.lastOpcode);
+                mb.Hreg(MODBUS_REG_LAST_RESULT, ext.lastResult);
+                previousMode = 0xFF;
+                commandState = CMD_STATE_IDLE;
+                absTargetValid = false;
+            }
+        } else if (trajCmd == 2) { // start
+            ext.trajTotal = mb.Hreg(MODBUS_REG_TRAJ_TOTAL);
+            if (ext.streamActive) {
+                setTrajError(MODBUS_RESULT_BUSY);
+            } else if (ext.holdLatched) {
+                setTrajError(MODBUS_RESULT_HOLD_ACTIVE);
+            } else if (ext.gateClosed) {
+                setTrajError(MODBUS_RESULT_GATE_CLOSED);
+            } else if (stepper->getLoopMode() == LOOP_DIRECT_TORQUE) {
+                setTrajError(MODBUS_RESULT_UNAVAILABLE);
+            } else if (ext.trajState != 1 || ext.trajCount == 0 || ext.trajTotal == 0) {
+                setTrajError(MODBUS_RESULT_INVALID);
+            } else {
+                ext.trajState = 2;
+                ext.trajConsumed = 0;
+                ext.trajAccumMs = 0;
+                ext.trajHasPrev = false;
+                ext.trajLastError = 0;
+                mb.Hreg(17, 0);
+                mb.Hreg(MODBUS_REG_TRAJ_STATE, 2);
+                mb.Hreg(MODBUS_REG_TRAJ_LAST_ERROR, 0);
+                ext.lastOpcode = MODBUS_EXT_OPCODE_TRAJ;
+                ext.lastResult = MODBUS_RESULT_OK;
+                mb.Hreg(MODBUS_REG_LAST_OPCODE, ext.lastOpcode);
+                mb.Hreg(MODBUS_REG_LAST_RESULT, ext.lastResult);
+                previousMode = 0xFF;
+                commandState = CMD_STATE_IDLE;
+                absTargetValid = false;
+                mb.Hreg(MODBUS_REG_TRAJ_CONTROL, 0);
+            }
+        } else if (trajCmd == 3) { // pause
+            if (ext.trajState == 2) {
+                ext.trajState = 3;
+                mb.Hreg(MODBUS_REG_TRAJ_STATE, 3);
+            } else {
+                setTrajError(MODBUS_RESULT_INVALID);
+            }
+        } else if (trajCmd == 4) { // resume
+            if (ext.trajState == 3) {
+                ext.trajState = 2;
+                mb.Hreg(MODBUS_REG_TRAJ_STATE, 2);
+            } else {
+                setTrajError(MODBUS_RESULT_INVALID);
+            }
+        } else if (trajCmd == 5) { // abort
+            stopAndHold();
+            ext.lastOpcode = MODBUS_EXT_OPCODE_TRAJ;
+            ext.lastResult = MODBUS_RESULT_OK;
+            mb.Hreg(MODBUS_REG_LAST_OPCODE, ext.lastOpcode);
+            mb.Hreg(MODBUS_REG_LAST_RESULT, ext.lastResult);
+        } else {
+            setTrajError(MODBUS_RESULT_INVALID);
+        }
+    }
+
+    // A sample is enqueued by writing 120..123 with a new sequence number.
+    const uint16_t sampleSeq = mb.Hreg(MODBUS_REG_TRAJ_SAMPLE + 2);
+    if (sampleSeq != ext.trajSampleSeqShadow) {
+        ext.trajSampleSeqShadow = sampleSeq;
+        // Samples may arrive while armed, playing or paused; the producer keeps
+        // the look-ahead buffer topped up during playback.
+        if ((ext.trajState == 1 || ext.trajState == 2 || ext.trajState == 3) &&
+            ext.streamActive == false) {
+            const float position = readFloatAt(MODBUS_REG_TRAJ_SAMPLE);
+            if (isValidFloat(position) && fabsf(position) <= 36000.0f &&
+                ext.trajCount < MODBUS_TRAJ_CAPACITY) {
+                trajPush(position);
+                mb.Hreg(MODBUS_REG_TRAJ_FILL, ext.trajCount);
+            } else if (ext.trajCount >= MODBUS_TRAJ_CAPACITY) {
+                setTrajError(MODBUS_RESULT_BUSY);
+            } else {
+                setTrajError(MODBUS_RESULT_INVALID);
+            }
+        }
+    }
+
+    // Completion/hold helper: keep the final target coherent with the legacy
+    // mode-0 handler so completion does not trigger a preload stop(HARD) on
+    // non-TORQUE firmware and does not snap back in TORQUE mode.
+    auto finishTrajectory = [&](uint16_t newState, float target) {
+        ext.trajState = newState;
+        trajClearQueue();
+        mb.Hreg(MODBUS_REG_TRAJ_FILL, 0);
+        mb.Hreg(MODBUS_REG_TRAJ_STATE, newState);
+        writeFloatAt(8, target);
+        previousMode = 0; // mode 0 is already absolute target
+        commandState = CMD_STATE_IDLE;
+        absTargetValid = true;
+        lastAbsTarget = target;
+    };
+
+    // Playback tick: interpolate only while playing; pause simply freezes it.
+    if (ext.trajState == 2) {
+        if (stepper->getLoopMode() == LOOP_DIRECT_TORQUE) {
+            stopAndHold();
+            ext.trajState = 6;
+            mb.Hreg(MODBUS_REG_TRAJ_STATE, 6);
+            setTrajError(MODBUS_RESULT_UNAVAILABLE);
+        } else {
+            uint32_t dt = (uint32_t)(now - ext.trajLastTickMs);
+            ext.trajLastTickMs = now;
+            if (dt > 1000) {
+                dt = 1000;
+            }
+
+            auto applyAndMaybeThrottle = [&](float target, bool force) {
+                if (force || (uint32_t)(now - ext.trajLastApplyMs) >= 20) {
+                    applyPositionTarget(target);
+                    ext.trajLastApplyMs = now;
+                }
+            };
+
+            if (!ext.trajHasPrev) {
+                if (ext.trajCount > 0) {
+                    float first = 0.0f;
+                    trajPop(first);
+                    ext.trajPrev = first;
+                    ext.trajHasPrev = true;
+                    ext.trajConsumed = 1;
+                    mb.Hreg(MODBUS_REG_TRAJ_FILL, ext.trajCount);
+                    mb.Hreg(MODBUS_REG_TRAJ_CONSUMED, ext.trajConsumed);
+                    applyAndMaybeThrottle(first, true);
+                    if (ext.trajTotal > 0 && ext.trajConsumed >= ext.trajTotal) {
+                        finishTrajectory(4, ext.trajPrev);
+                    }
+                } else {
+                    ext.trajState = 5;
+                    ext.trajUnderruns++;
+                    mb.Hreg(MODBUS_REG_TRAJ_STATE, 5);
+                    mb.Hreg(MODBUS_REG_TRAJ_UNDERRUNS, ext.trajUnderruns);
+                }
+            } else {
+                ext.trajAccumMs += dt;
+                if (!ext.trajHasNext && trajPeek(ext.trajNext)) {
+                    ext.trajHasNext = true;
+                }
+                if (ext.trajHasNext) {
+                    float t = (float)ext.trajAccumMs / (float)interval;
+                    if (t > 1.0f) t = 1.0f;
+                    float target = ext.trajPrev + (ext.trajNext - ext.trajPrev) * t;
+                    const bool boundary = (ext.trajAccumMs >= interval);
+                    applyAndMaybeThrottle(target, boundary || t >= 1.0f);
+
+                    if (boundary) {
+                        float nextValue = ext.trajNext;
+                        ext.trajPrev = nextValue;
+                        ext.trajHasNext = false;
+                        float popped = 0.0f;
+                        trajPop(popped);
+                        ext.trajConsumed++;
+                        ext.trajAccumMs -= interval;
+                        mb.Hreg(MODBUS_REG_TRAJ_FILL, ext.trajCount);
+                        mb.Hreg(MODBUS_REG_TRAJ_CONSUMED, ext.trajConsumed);
+
+                        if (ext.trajTotal > 0 && ext.trajConsumed >= ext.trajTotal) {
+                            finishTrajectory(4, ext.trajPrev);
+                        }
+                    }
+                } else if (ext.trajAccumMs >= interval) {
+                    if (ext.trajTotal > 0 && ext.trajConsumed >= ext.trajTotal) {
+                        finishTrajectory(4, ext.trajPrev);
+                    } else {
+                        // The next sample did not arrive in time: hold the last target.
+                        ext.trajUnderruns++;
+                        mb.Hreg(MODBUS_REG_TRAJ_UNDERRUNS, ext.trajUnderruns);
+                        finishTrajectory(5, ext.trajPrev);
+                    }
+                }
+            }
+        }
+    } else {
+        ext.trajLastTickMs = now;
+    }
+
+    if (ext.trajState != 2 && ext.trajState != 3) {
+        ext.trajLastTickMs = now;
+    }
+
+    return ext.streamActive || ext.trajState == 2 || ext.trajState == 3;
 }
 
 float ModbusUtils::readFloatAt(uint16_t lowAddr) {

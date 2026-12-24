@@ -11,7 +11,63 @@ class UstepperS32;
 #define RPMTOSTEPSS 200.0 / 60.0
 
 // Number of holding registers exposed (addresses 0..MODBUS_REG_COUNT-1)
-#define MODBUS_REG_COUNT 70
+#define MODBUS_REG_COUNT 128
+
+// Extended register block (profile version 2). All addresses are holding
+// registers and use standard Modbus function codes 03/06/16. Registers 0..69
+// are unchanged; masters that do not know these addresses can ignore them.
+#define MODBUS_PROFILE_VERSION       2
+#define MODBUS_REG_PROFILE           70  // read: profile version (2)
+#define MODBUS_REG_CAPABILITIES      71  // read: capability bitmask
+#define MODBUS_REG_STREAM_STATUS     72  // read: 0 idle, 1 active, 2 timeout, 3 rejected
+#define MODBUS_REG_STREAM_EPOCH      73  // read: increments on each accepted start
+#define MODBUS_REG_LAST_RESULT       74  // read: 0 ok, 1 invalid, 2 unavailable, 3 busy, 4 gate closed, 5 hold input active
+#define MODBUS_REG_LAST_OPCODE       75  // read: last extension command/operation code
+#define MODBUS_REG_INPUT_STATES      76  // read: debounced active levels, bit per input
+#define MODBUS_REG_STREAM_TIMEOUT    78  // read/write: stream watchdog in ms (default 300)
+
+#define MODBUS_CAP_TORQUE            0x0001
+#define MODBUS_CAP_STREAM            0x0002
+#define MODBUS_CAP_TRAJECTORY        0x0004
+#define MODBUS_CAP_IO                0x0008
+#define MODBUS_CAP_STREAM_MODES      0x0010
+
+#define MODBUS_REG_INPUT_BASE        90  // 4 inputs: even = config, odd = event counter
+#define MODBUS_INPUT_COUNT           4
+// Input config bits: bit0 enable, bit1 active-low/pull-up, bits2..4 action
+// (0 none, 1 local hold, 2 pause/resume event, 3 start/stop event, 4 gate),
+// bits5..6 reserved/reserved, bits7..15 debounce ms.
+#define MODBUS_INPUT_ACTION_NONE     0
+#define MODBUS_INPUT_ACTION_HOLD     1
+#define MODBUS_INPUT_ACTION_PAUSE    2
+#define MODBUS_INPUT_ACTION_REPLAY   3
+#define MODBUS_INPUT_ACTION_GATE     4
+
+#define MODBUS_REG_STREAM_TARGET     100 // 100..101 float target (low word first)
+#define MODBUS_REG_STREAM_CONTROL    102 // write: 0 stop, 1 position, 2 speed, 3 torque
+#define MODBUS_REG_STREAM_SEQ        104 // write: increment on every stream update (watchdog heartbeat)
+
+#define MODBUS_REG_TRAJ_CONTROL      110 // write: 1 arm/clear, 2 start, 3 pause, 4 resume, 5 abort
+#define MODBUS_REG_TRAJ_STATE        111 // read: 0 idle, 1 armed, 2 playing, 3 paused, 4 completed, 5 underrun, 6 error
+#define MODBUS_REG_TRAJ_FILL         112 // read: samples currently buffered
+#define MODBUS_REG_TRAJ_CAPACITY     113 // read: sample capacity (128)
+#define MODBUS_REG_TRAJ_TOTAL        114 // read/write: expected sample count
+#define MODBUS_REG_TRAJ_CONSUMED     115 // read: samples consumed
+#define MODBUS_REG_TRAJ_UNDERRUNS    116 // read: underrun count
+#define MODBUS_REG_TRAJ_LAST_ERROR   117 // read: 0 ok, 1 invalid, 2 unavailable, 3 busy, 4 gate closed
+#define MODBUS_REG_TRAJ_SAMPLE_MS    118 // read/write: sample interval in ms (default 50)
+#define MODBUS_REG_TRAJ_SAMPLE       120 // 120..123: pos float low, pos float high, sequence, reserved
+#define MODBUS_TRAJ_CAPACITY         128
+
+#define MODBUS_EXT_OPCODE_STREAM   1
+#define MODBUS_EXT_OPCODE_TRAJ     2
+#define MODBUS_EXT_OPCODE_INPUT    3
+#define MODBUS_RESULT_OK             0
+#define MODBUS_RESULT_INVALID        1
+#define MODBUS_RESULT_UNAVAILABLE    2
+#define MODBUS_RESULT_BUSY           3
+#define MODBUS_RESULT_GATE_CLOSED    4
+#define MODBUS_RESULT_HOLD_ACTIVE    5
 
 // Command state machine states
 #define CMD_STATE_IDLE       0
@@ -130,6 +186,7 @@ private:
 
     // Shadow copies of config registers (applied only on change)
     static uint16_t shadowBrakeMode;
+    static bool freewheelActive; ///< True after an explicit freewheel, cleared by output enable/stop.
     static uint16_t shadowLoopMode;
     static uint8_t loopModeRequested; ///< Last loop mode requested by the master (0..3)
     static uint16_t shadowRunCurrent;
@@ -182,6 +239,16 @@ private:
 
     /** Execute compliant stop/hold and sync loop mode, operation mode and target registers. */
     static void applyCompliantStop(UstepperS32 *stepper);
+
+    /** Initialise the extended profile registers (70..127). */
+    static void initExtended(UstepperS32 *stepper, bool torqueCapable);
+
+    /** Process the extended profile block. Returns true while an extended
+     *  stream or trajectory owns motion, so legacy mode handling is skipped. */
+    static bool handleExtended(UstepperS32 *stepper, bool torqueMode, bool dropin);
+
+    /** Clear live-stream and trajectory ownership (used by stop/hold paths). */
+    static void clearExtendedMotion(UstepperS32 *stepper);
 };
 
 #endif // MODBUSUTILS_H

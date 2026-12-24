@@ -82,6 +82,8 @@ class TorqueController
 	void freewheel(void);
 	/** Re-enable the driver outputs with zero current. */
 	void enableOutputs(void);
+	/** Re-enable from a fresh tracking reference (clears any pending resume preload). */
+	void enableOutputsFresh(void);
 	bool isOutputsEnabled(void) const { return outputsEnabled; }
 
 	// Calibration
@@ -180,6 +182,14 @@ class TorqueController
 	// State
 	volatile bool running = false;
 	volatile bool outputsEnabled = false;
+	// Set by resume() when the torque path has been re-established but outputs
+	// are still disabled. enableOutputs() must then preserve that tracking
+	// instead of re-zeroing the coordinate frame after a position preload.
+	bool resumeTrackingValid = false;
+	// True once a tracking reference (mechCounts/zeroCounts) has been set.
+	// A later fresh enable can then integrate the encoder delta while outputs
+	// were off instead of re-zeroing the coordinate frame.
+	bool trackingInitialized = false;
 	volatile bool initialized = false;
 	volatile int8_t electroSign = 1;
 	int32_t polePeriods = 50;

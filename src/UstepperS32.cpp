@@ -910,6 +910,12 @@ bool UstepperS32::stopCompliant(void)
 			return false;
 		}
 		this->enableTorqueOutputs();
+		if (!this->torque.isOutputsEnabled())
+		{
+			// A latched protection fault refused the enable.
+			this->stop(HARD);
+			return false;
+		}
 	}
 	float hold = this->torque.getPositionDeg();
 	this->torque.setTorquePercent(0.0f); // leave velocity / direct-torque mode
@@ -1108,7 +1114,7 @@ void UstepperS32::freewheelTorque(void)
 void UstepperS32::enableTorqueOutputs(void)
 {
 	if (this->torqueReady)
-		this->torque.enableOutputs();
+		this->torque.enableOutputsFresh();
 }
 
 void UstepperS32::setPosition(float degrees)

@@ -109,6 +109,7 @@ void TorqueController::resetTrackingFromEncoder(void)
 	lastRawAbs = raw;
 	mechCounts = (int32_t)raw;
 	zeroCounts = (int32_t)raw;
+	trackingInitialized = true;
 	posVelDegS = 0.0f;
 	posHatDeg = 0.0f;
 	posHatInit = 1;
@@ -193,12 +194,21 @@ void TorqueController::resume(void)
 	lastCurB = 0;
 	posVelDegS = 0.0f;
 	posHatInit = 0;
-	fault &= ~(1 | 2 | 8);
+	// Do NOT clear latched protection faults and do NOT energise outputs here.
+	// resume() only restores the direct-current signal path/state; the caller
+	// must explicitly enable outputs (which refuses while faults are latched).
 	parent->driver.setDirectCurrents(0, 0);
-	parent->driver.enableDriver(true);
-	outputsEnabled = true;
+	parent->driver.enableDriver(false);
+	outputsEnabled = false;
 	currentDirty = true;
-	running = true;
+	running = false;
+	resumeTrackingValid = true;
+}
+
+void TorqueController::enableOutputsFresh(void)
+{
+	resumeTrackingValid = false;
+	enableOutputs();
 }
 
 void TorqueController::applyZeroCurrentsAndDisable(void)
@@ -221,6 +231,7 @@ void TorqueController::applyZeroCurrentsAndDisable(void)
 void TorqueController::stop(void)
 {
 	running = false;
+	resumeTrackingValid = false;
 	outputsEnabled = false;
 	torqueSetPct = 0.0f;
 	positionMode = false;
@@ -234,6 +245,7 @@ void TorqueController::stop(void)
 void TorqueController::freewheel(void)
 {
 	outputsEnabled = false;
+	resumeTrackingValid = false;
 	positionMode = false;
 	velocityMode = false;
 	targetVelDegS = 0.0f;
@@ -246,10 +258,55 @@ void TorqueController::enableOutputs(void)
 {
 	if (parent == nullptr)
 		return;
+	// Latched protection faults (encoder bit1, driver bit2, runaway bit8) may
+	// only be released by the explicit clearFault command. Re-enabling outputs
+	// or selecting a mode must never silently clear a trip.
+	if ((fault & (1 | 2 | 8)) != 0)
+	{
+		outputsEnabled = false;
+		// A refused enable invalidates the resume preload: tracking was frozen
+		// while outputs were off, so a later successful enable must re-zero
+		// tracking from the encoder rather than resume stale coordinates.
+		resumeTrackingValid = false;
+		applyZeroCurrentsAndDisable();
+		return;
+	}
 	if (!running)
 	{
 		parent->encoder.sample();
-		resetTrackingFromEncoder();
+		if (!resumeTrackingValid) {
+			if (trackingInitialized) {
+				// Outputs were off while the shaft may have moved. Integrate
+				// the encoder delta into the existing counts and KEEP zeroCounts,
+				// so the absolute coordinate frame is not silently moved to 0.
+				uint16_t raw = parent->encoder.getAbsoluteAngleRaw();
+				int32_t delta = wrapDelta15((int32_t)raw - (int32_t)lastRawAbs);
+				mechCounts += delta;
+				lastRawAbs = raw;
+				posVelDegS = 0.0f;
+				posHatDeg = 0.0f;
+				posHatInit = 1;
+				integralPct = 0.0f;
+				holdLatched = false;
+				// Drop stale target/velocity state; hold the current position
+				// in the preserved coordinate frame.
+				float p = getPositionDeg();
+				refAngleDeg = p;
+				targetAngleDeg = p;
+				refVelDegS = 0.0f;
+				torqueSetPct = 0.0f;
+				torqueCmdPct = 0.0f;
+			} else {
+				resetTrackingFromEncoder();
+				float p = getPositionDeg();
+				refAngleDeg = p;
+				targetAngleDeg = p;
+				refVelDegS = 0.0f;
+				torqueSetPct = 0.0f;
+				torqueCmdPct = 0.0f;
+			}
+		}
+		resumeTrackingValid = false;
 		running = true;
 	}
 	parent->driver.setDirectCurrents(0, 0);
@@ -260,7 +317,6 @@ void TorqueController::enableOutputs(void)
 	outputsEnabled = true;
 	lastEntryCycle = 0;
 	otpwActive = false;
-	fault &= ~(1 | 2 | 8);
 	encoderFailures = 0;
 	runawayTicks = 0;
 	holdLatched = false;
@@ -272,6 +328,7 @@ void TorqueController::tripOutputs(uint8_t bit)
 {
 	fault |= bit;
 	running = false;
+	resumeTrackingValid = false;
 	lastEntryCycle = 0;
 	// Re-arm safely: never resume an old torque/target command after a
 	// protection trip. The application has to command a new torque/position

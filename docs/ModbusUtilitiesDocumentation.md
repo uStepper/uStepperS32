@@ -197,3 +197,56 @@ register 22 reverts to 0/1.
 - `uStepperS32WiFiShield/examples/ESPHome/ustepper.yaml` — ESPHome / Home
   Assistant configuration covering both the standard entities and the
   compliant-position profile.
+- `tools/usb_modbus_bench` — bench-only copy of the compliant slave that exposes
+  the same Modbus profile on USB CDC (COM4 at 115200 baud) instead of Serial2.
+  It is used by `tools/bench/test_s32_profile.py` in the WiFi shield repository
+  and is not a production sketch.
+
+## Extended profile (version 2), registers 70–127
+
+`MODBUS_REG_COUNT` is now 128. Registers 0–69 and their semantics are unchanged;
+masters that do not know the extension can ignore it. The complete register,
+input-config and protocol description is maintained in the WiFi shield
+repository at `docs/register-map.md`; the implementation is in
+`src/utils/ModbusUtils.{h,cpp}`.
+
+Summary:
+
+| Address | Purpose |
+|---|---|
+| 70 / 71 | Profile version (2) / capability bits (torque, stream, trajectory, I/O, stream modes) |
+| 72–75 | Stream status, epoch, last result, last opcode |
+| 76 / 78 | Debounced input mask / stream watchdog timeout (default 300 ms) |
+| 90–97 | Four input configurations and event counters (D0, D1, D7, D8) |
+| 100–104 | Stream target (float32), control (0 stop, 1 position, 2 speed, 3 torque), sequence heartbeat |
+| 110–118 | Trajectory control/state/fill/capacity/total/consumed/underruns/error/sample interval |
+| 120–123 | Trajectory sample write window: position float32, sequence, reserved |
+
+- **Live stream:** write `100..104` with the target and an incrementing sequence
+  at the desired rate. Missing updates for the watchdog interval stop the
+  stream and hold the current position (compliant stop, hard-stop fallback).
+  Mode compatibility is checked on the S32.
+- **Trajectory:** arm (110 = 1), write total (114) and interval (118), enqueue
+  samples through `120..123` while armed/playing/paused, start (110 = 2).
+  States: 0 idle, 1 armed, 2 playing, 3 paused, 4 completed, 5 underrun,
+  6 error. Pause/resume/abort are commands 3/4/5.
+- **Position coherence:** while a stream or trajectory applies a position,
+  register 8 is kept equal to the applied target so the legacy TORQUE mode-0
+  path holds the same target after completion.
+- **Inputs:** enabled pins use input pull-up. Active-low suits a contact to
+  GND. Actions: 0 none, 1 hold locally, 2 pause/resume event, 3 replay event,
+  4 condition gate. Debounce is bits 7–15 of the config word in milliseconds.
+- A profile-1 sketch replies to the address-70 probe with exception 0x02; the
+  WiFi shield then runs with standard-register features only.
+- **Hold input latching:** action 1 latches while the contact is active,
+  increments the input event counter, rejects new stream/trajectory starts with
+  result 5 and does not re-enable freewheeled torque outputs. Active-low inputs
+  use pull-up; active-high inputs use pull-down.
+- **Safe transitions:** explicit stop works in speed mode on non-TORQUE
+  firmware, resets legacy one-shot command tracking, and keeps register 8
+  coherent. Trajectory completion keeps the final target active without a
+  preload hard-stop. Enabling outputs from freewheel preloads current position
+  (or zero torque). Latched torque protection faults are only cleared by the
+  explicit Clear-fault command (register 51).
+- `ModbusSlaveCompliantPosition` now leaves outputs freewheeled at boot with
+  Gentle stiffness / 20% spring force defaults; select Spring/Force to enable.

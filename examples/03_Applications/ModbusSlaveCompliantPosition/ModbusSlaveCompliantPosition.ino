@@ -33,9 +33,9 @@
 #define FULL_STEPS_PER_REV 200
 #define RATED_TORQUE_NM    0.42f
 #define RATED_CURRENT_A    1.7f
-#define MAX_TORQUE_PCT     40.0f   // compliant position counter-torque limit
+#define MAX_TORQUE_PCT     20.0f   // soft default; tunable over Modbus
 #define YIELD_BAND_DEG     2.0f
-#define RESPONSE_LEVEL     3       // 1 soft .. 5 stiff
+#define RESPONSE_LEVEL     2       // 1 soft .. 5 stiff; gentle default avoids ringing
 #define DEFAULT_SPEED_RPM  500.0f  // default max velocity / speed command
 #define DEFAULT_ACCEL_REVS2 100.0f // default max acceleration (rev/s^2)
 #define MODBUS_SLAVE_ID    1
@@ -66,8 +66,12 @@ void setup() {
         stepper.setMaxAcceleration(DEFAULT_ACCEL_REVS2 * (float)FULL_STEPS_PER_REV);
         stepper.setMaxDeceleration(DEFAULT_ACCEL_REVS2 * (float)FULL_STEPS_PER_REV);
         stepper.zeroPosition();
-        stepper.setPosition(0.0f);          // compliant hold at 0 degrees
-        Serial.println(F("Compliant position Modbus slave ready"));
+        stepper.setPosition(0.0f);
+        // Boot de-energised: a compliant hold is only enabled when the host
+        // explicitly selects Spring/Force. This avoids an unexpected hold at
+        // power-up and lets the operator place the shaft first.
+        stepper.freewheelTorque();
+        Serial.println(F("Compliant position Modbus slave ready (freewheel)"));
     }
 
     // Enable Modbus with slave ID 1 and baud rate 500000.
