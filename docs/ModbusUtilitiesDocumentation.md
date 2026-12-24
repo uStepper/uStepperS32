@@ -15,9 +15,9 @@ stepper.modbus.modbusEnable(&stepper, 1, 115200, &Serial);   // custom Stream*
 
 When a custom port is passed the sketch must call `port.begin(baud)` itself.
 `modbusEnable()` configures the inter-frame timeout for the selected baud rate.
-**The baud rate must match the Modbus master**: the uStepper WiFi Shield ESPHome
-example (`examples/ESPHome/ustepper.yaml`) uses **500000** baud, which is also the
-rate used by the Modbus slave examples.
+**The baud rate must match the Modbus master**: the uStepper S32 WiFi Shield
+unified firmware uses **500000** baud, which is also the rate used by the
+Modbus slave examples.
 
 ## Communication Parameters
 
@@ -34,7 +34,7 @@ rate used by the Modbus slave examples.
 
 - **32-bit floats** are stored in two consecutive 16-bit holding registers in
   **little-endian word order**: the **low word is at the lower address**, the
-  **high word at address + 1**. In ESPHome this is `value_type: FP32_R`.
+  **high word at address + 1**. This is also the ESPHome `FP32_R` word order.
   Example: Target Angle at registers 8 and 9: register 8 = low 16 bits,
   register 9 = high 16 bits.
 - Integer values are stored in a single 16-bit holding register.
@@ -65,13 +65,13 @@ rate used by the Modbus slave examples.
 | Target RPM | 10 and 11 | float32 | RPM | Target speed for **Operation Mode 1** (`setRPM`, default 0). In compliant position loop mode it commands a velocity reference through the position loop (limited by max velocity and compliance torque); ignored in direct-torque loop mode. |
 | Steps to Move | 12 and 13 | float32 | Microsteps | Relative move for **Operation Mode 2** (`moveSteps`), in the configured microstepping resolution (default 256). Register pair is cleared when the move completes or times out (10 s). |
 | Relative Angle | 14 and 15 | float32 | Degrees | Relative move for **Operation Mode 3** (`moveAngle`). Register pair is cleared when the move completes or times out (10 s). |
-| Brake Mode | 16 | uint16 | - | 0 = freewheel brake (no standstill current), 1 = cool brake (low-side short), 2 = hard brake, 3 = compliant stop/hold (`COMPLIANTBRAKE`: stop and hold the current position with the compliant position loop; TORQUE-calibrated firmware only, falls back to a hard stop otherwise). Values > 3 are ignored. In TORQUE mode 0 freewheels the torque outputs and 3 performs the compliant stop; 1 and 2 remain standard-driver-only. |
+| Brake Mode | 16 | uint16 | - | 0 = **Freewheel** (no standstill current), 1 = **Cool brake** (low-side short), 2 = **Hard brake** (standstill current equal to Run current), 3 = **Compliant stop** (stop and hold with the compliant position loop, requires a TORQUE-calibrated sketch). Values > 3 are ignored. In TORQUE modes 0 freewheels the torque outputs and 3 performs the compliant stop. Cool brake and Hard brake are step-driver modes and are not available in Compliant or Direct torque. |
 | Operation Mode | 17 | uint16 | - | 0 = absolute angle / compliant position, 1 = speed (`setRPM`), 2 = relative steps (`moveSteps`, legacy), 3 = relative angle (`moveAngle`), 4 = direct torque (legacy alias for Loop Mode 3); `0xFFFF` = no motion command. **Default 0.** Values > 4 are ignored. Writing the command registers while in another mode and then selecting mode 2/3 executes that ready command. |
-| Max Acceleration | 18 and 19 | float32 | Revolutions/s^2 | Converted internally to `fullsteps/s^2` using the configured full steps/rev (`value * fullSteps`). Matches the ESPHome entity `Max acceleration Rev/s^2`. Examples request **100 rev/s^2**; the TMC5130 AMAX register is 16-bit, so the actual limit depends on microstepping (about 58 rev/s^2 for a 200-step motor at 256 microsteps, 116 rev/s^2 at 128). Values above the register limit are clamped. |
+| Max Acceleration | 18 and 19 | float32 | Revolutions/s^2 | Converted internally to `fullsteps/s^2` using the configured full steps/rev (`value * fullSteps`). Examples request **100 rev/s^2**; the TMC5130 AMAX register is 16-bit, so the actual limit depends on microstepping (about 58 rev/s^2 for a 200-step motor at 256 microsteps, 116 rev/s^2 at 128). Values above the register limit are clamped. |
 | Max Velocity | 20 and 21 | float32 | RPM | Converted internally to `fullsteps/s` using the configured full steps/rev. Applies to position moves and limits compliant velocity mode. Examples default to **500 RPM**. |
 | Loop Mode | 22 | uint16 | - | Unified loop mode: **0 = open loop** (`NORMAL`), **1 = closed loop** (`CLOSEDLOOP`, legacy encoder feedback), **2 = compliant position** (TORQUE position loop), **3 = direct torque** (TORQUE torque-only). Applied on change; mirrors the active loop mode. Switching between 0/1 and 2/3 works at runtime on a TORQUE-calibrated sketch (`ModbusSlaveCompliantPosition`); on a NORMAL-only sketch 2/3 are rejected and the register reverts to 0/1. Ignored/fixed in DROPIN. |
-| Compliant Stop Command | 23 | uint16 | - | Write non-zero to call `stopCompliant()`: stop the current motion and hold the current shaft position with the compliant position loop (compliance/global torque limits still apply). Switches Operation Mode 17 to 0 and preloads target 8/9 with the held position so an old speed/relative/direct-torque command cannot resume. Auto-clears to 0. On a non-TORQUE sketch it falls back to `stop(HARD)`. |
-| Running Current | 24 | uint16 | Percent | 0..100 % of the driver current scale (applied on change). Ignored in TORQUE mode (the torque controller owns the current scaling). |
+| Stop Command | 23 | uint16 | - | Write non-zero to stop and apply the currently selected Brake mode (register 16). Freewheel releases the outputs, Cool brake and Hard brake use the step-driver standstill modes, and Compliant stop holds with the compliant position loop. Switches Operation Mode 17 to 0, preloads target 8/9 with the held position and aborts a running homing sequence so an old command cannot resume. Auto-clears to 0. |
+| Run Current | 24 | uint16 | Percent | 0..100 % of the driver current scale (applied on change). Hard brake uses the same current and follows changes while selected. Ignored in TORQUE mode (the torque controller owns the current scaling). |
 | Reserved | 25..29 | uint16 | - | Reserved. |
 
 ### Compliant Position / Torque Profile (TORQUE mode firmware)
@@ -79,7 +79,7 @@ rate used by the Modbus slave examples.
 These registers extend the profile for a firmware sketch that calls
 `setup(TORQUE, fullSteps)` (see `examples/03_Applications/ModbusSlaveCompliantPosition`).
 Writes are ignored in non-TORQUE modes. 32-bit floats use low word first
-(ESPHome `FP32_R`).
+(low word first).
 
 | Name | Address | Format | Unit | Description |
 |---|---|---|---|---|
@@ -128,7 +128,7 @@ steps and direct-torque alias).
   in direct-torque loop mode.
 - **Mode 2 (relative steps / legacy)**: command mode. A new command is one write
   of registers 12/13; it executes once. Completion/timeout clears the register
-  pair and re-arms the command detection. Not exposed in the default ESPHome UI.
+  pair and re-arms the command detection. Hidden in the shield GUI.
 - **Mode 3 (relative angle / `moveAngle`)**: command mode, same handshake as
   Mode 2 (registers 14/15). Repeating the same value is accepted after
   completion.
@@ -165,11 +165,12 @@ register 22 reverts to 0/1.
   reference (`setPositionDeg`, `moveSteps`, `moveAngle`) and mode 1 to the
   compliant velocity reference; direct torque loop mode uses registers 47/48.
   Writing brake mode 0 freewheels the outputs and brake mode 3 performs a
-  compliant stop/hold (same action as register 23); brake modes 1/2 and
-  running-current writes remain ignored because IHOLD/IRUN and the
-  direct-current vector are owned by the torque controller.
-- **Compliant stop/hold**: `stopCompliant()` (also `setBrakeMode(COMPLIANTBRAKE)`
-  or Modbus registers 16 = 3 / 23) leaves the drive in Compliant loop mode,
+  compliant stop. Stop (register 23) applies the selected brake mode. Cool
+  brake and Hard brake are not available in Compliant or Direct torque, and
+  Run current writes remain ignored because IHOLD/IRUN and the direct-current
+  vector are owned by the torque controller.
+- **Compliant stop**: `stopCompliant()` (also `setBrakeMode(COMPLIANTBRAKE)` or
+  Modbus register 16 = 3, or Stop with brake mode 3) leaves the drive in Compliant loop mode,
   clears any velocity or direct-torque command, and sets the compliant position
   target to the current shaft position. The shaft therefore resists external
   torque up to the compliance/global torque limit and yields above it, unlike
@@ -194,9 +195,8 @@ register 22 reverts to 0/1.
   500 RPM, max acceleration 100 rev/s^2 (TORQUE control is independent of microstepping; default 256).
 - `examples/03_Applications/ModbusMasterBounce` — Modbus master using the
   `ModbusMaster` library (500000 baud)
-- `uStepperS32WiFiShield/examples/ESPHome/ustepper.yaml` — ESPHome / Home
-  Assistant configuration covering both the standard entities and the
-  compliant-position profile.
+- The uStepper S32 WiFi Shield unified firmware uses this profile directly for
+  its browser GUI, RS485 gateway and custom Home Assistant integration.
 - `tools/usb_modbus_bench` — bench-only copy of the compliant slave that exposes
   the same Modbus profile on USB CDC (COM4 at 115200 baud) instead of Serial2.
   It is used by `tools/bench/test_s32_profile.py` in the WiFi shield repository
@@ -214,9 +214,11 @@ Summary:
 
 | Address | Purpose |
 |---|---|
-| 70 / 71 | Profile version (2) / capability bits (torque, stream, trajectory, I/O, stream modes) |
+| 70 / 71 | Profile version (2) / capability bits (torque, stream, trajectory, I/O, stream modes, homing) |
 | 72–75 | Stream status, epoch, last result, last opcode |
 | 76 / 78 | Debounced input mask / stream watchdog timeout (default 300 ms) |
+| 80-84 | Homing velocity float32 RPM, direction (0 CCW, 1 CW), signed int16 StallGuard threshold, timeout seconds |
+| 85-87 | Homing command (1 start, 2 abort), state (0 idle, 1 homing, 2 completed, 3 failed), result code |
 | 90–97 | Four input configurations and event counters (D0, D1, D7, D8) |
 | 100–104 | Stream target (float32), control (0 stop, 1 position, 2 speed, 3 torque), sequence heartbeat |
 | 110–118 | Trajectory control/state/fill/capacity/total/consumed/underruns/error/sample interval |
@@ -233,6 +235,14 @@ Summary:
 - **Position coherence:** while a stream or trajectory applies a position,
   register 8 is kept equal to the applied target so the legacy TORQUE mode-0
   path holds the same target after completion.
+- **Homing:** writes 80-84 configure velocity, direction, threshold and
+  timeout and writing 85 = 1 starts a non-blocking StallGuard search. State 86
+  reports 0 idle, 1 homing, 2 completed, 3 failed and result 87 reports 0 ok,
+  1 invalid, 2 unavailable, 3 busy, 4 gate closed, 5 hold active, 6 aborted,
+  7 timeout. Defaults are 40 RPM, CW, threshold 4 and 60 s. From Compliant or
+  Direct torque homing temporarily uses Closed loop and restores the previous
+  mode with torque at zero. Stop, Hold, a closed gate or a brake change aborts
+  it. Completed homing resets the encoder home to 0 degrees.
 - **Inputs:** enabled pins use input pull-up. Active-low suits a contact to
   GND. Actions: 0 none, 1 hold locally, 2 pause/resume event, 3 replay event,
   4 condition gate. Debounce is bits 7–15 of the config word in milliseconds.
@@ -248,5 +258,6 @@ Summary:
   preload hard-stop. Enabling outputs from freewheel preloads current position
   (or zero torque). Latched torque protection faults are only cleared by the
   explicit Clear-fault command (register 51).
-- `ModbusSlaveCompliantPosition` now leaves outputs freewheeled at boot with
-  Gentle stiffness / 20% spring force defaults; select Spring/Force to enable.
+- `ModbusSlaveCompliantPosition` leaves outputs freewheeled at boot with
+  Gentle stiffness / 20% spring force defaults. Select Compliant or Direct
+  torque to enable torque outputs.

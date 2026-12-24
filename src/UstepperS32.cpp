@@ -666,6 +666,11 @@ bool UstepperS32::isStalled(int8_t threshold)
 
 void UstepperS32::setBrakeMode(uint8_t mode, float brakeCurrent)
 {
+	if (brakeCurrent < 0.0f)
+	{
+		// Default Hard brake current is the configured Run current.
+		brakeCurrent = (float)this->driver.getCurrentCode() / 0.31f;
+	}
 	if (mode == COMPLIANTBRAKE)
 	{
 		this->stopCompliant();

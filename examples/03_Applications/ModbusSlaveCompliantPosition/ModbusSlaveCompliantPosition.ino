@@ -8,18 +8,21 @@
  * Torque, legacy Operation Mode 4 also accepted), torque/compliance/yield-band/
  * gain configuration in registers 30..51 and telemetry in registers 52..69.
  *
- * Works with the uStepper WiFi Shield ESPHome integration
- * (uStepperS32WiFiShield/examples/ESPHome/ustepper.yaml) and any Modbus master.
+ * Works with the uStepper S32 WiFi Shield unified firmware (browser GUI,
+ * Home Assistant integration and RS485 gateway) and any Modbus master.
  *
  * This sketch boots in TORQUE mode (electrical-angle calibration), so the
- * Modbus loop mode register (22) can switch at runtime between open loop,
- * closed loop, compliant position and direct torque.
+ * Modbus loop mode register (22) can switch at runtime between Open loop,
+ * Closed loop, Compliant and Direct torque. Motion mode register 17 selects
+ * Absolute Angle, Speed or Relative Angle. Brake mode register 16 selects
+ * Freewheel, Cool brake, Hard brake or Compliant stop. Homing registers
+ * 80..87 provide non-blocking StallGuard homing.
  *
  * IMPORTANT: the motor must be free and stationary during reset so the
  * electrical-angle calibration at boot can complete. If calibration fails the
  * sketch keeps servicing Modbus so the fault is visible in the telemetry
  * (status register 66 bit0 = 0, calibration fault register 69 = reason); in
- * that case only loop modes 0/1 (open/closed) are available.
+ * that case only Open loop and Closed loop are available.
  *
  * Serial2 (D4/D5, PA2/PA3) is used for Modbus; USB CDC Serial is only used for
  * status messages and the touchless HID bootloader upload.
@@ -39,7 +42,7 @@
 #define DEFAULT_SPEED_RPM  500.0f  // default max velocity / speed command
 #define DEFAULT_ACCEL_REVS2 100.0f // default max acceleration (rev/s^2)
 #define MODBUS_SLAVE_ID    1
-#define MODBUS_BAUD        500000  // must match the Modbus master (ESPHome: 500000)
+#define MODBUS_BAUD        500000  // must match the Modbus master (WiFi Shield: 500000)
 
 UstepperS32 stepper;
 
@@ -68,14 +71,14 @@ void setup() {
         stepper.zeroPosition();
         stepper.setPosition(0.0f);
         // Boot de-energised: a compliant hold is only enabled when the host
-        // explicitly selects Spring/Force. This avoids an unexpected hold at
+        // explicitly selects Compliant or Direct torque. This avoids an unexpected hold at
         // power-up and lets the operator place the shaft first.
         stepper.freewheelTorque();
         Serial.println(F("Compliant position Modbus slave ready (freewheel)"));
     }
 
     // Enable Modbus with slave ID 1 and baud rate 500000.
-    // The baud rate must match the Modbus master (ESPHome WiFi Shield: 500000).
+    // The baud rate must match the WiFi Shield (500000).
     stepper.modbus.modbusEnable(&stepper, MODBUS_SLAVE_ID, MODBUS_BAUD);
 }
 

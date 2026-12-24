@@ -2,6 +2,14 @@
 
 All notable changes to the uStepper S32 library, from the project README.
 
+## Unreleased
+
+- Modbus profile 2 adds non-blocking StallGuard homing in registers 80-87 with the `CAP_HOMING` capability bit: velocity, direction, threshold, timeout, command, state and result
+- Stop (register 23) now applies the selected Brake mode (Freewheel, Cool brake, Hard brake or Compliant stop); Cool brake and Hard brake are step-driver modes and are unavailable in Compliant and Direct torque
+- Hard brake defaults to the configured Run current and follows Run current changes; `setBrakeMode()` default brake current now tracks Run current
+- Canonical mode names are used consistently in examples and documentation: Loop mode (Open loop, Closed loop, Compliant, Direct torque), Motion mode (Absolute Angle, Speed, Relative Angle), Brake mode (Freewheel, Cool brake, Hard brake, Compliant stop)
+- Modbus slave examples compile and home over the new register block; see `docs/ModbusUtilitiesDocumentation.md`
+
 ## Version 1.5.0
 
 - Added microstepping API `setMicrostepping()` / `getMicrostepping()` (1..256, default 256; mode-safe MRES handling across TORQUE/open/closed transitions); `setMaxAcceleration`/`setMaxDeceleration`/`setMaxVelocity` now clamp safely to TMC register limits and return `bool`, with applied-value getters; new Microstepping example and microstepping enabled in existing examples

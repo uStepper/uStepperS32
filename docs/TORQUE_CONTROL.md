@@ -191,19 +191,20 @@ Removed in the review cleanup: `setMinCurrent()`,
 
 See `docs/ModbusUtilitiesDocumentation.md` for the Modbus register map.
 
-### Modbus / ESPHome compliant-position example
+### Modbus compliant-position example
 
 `examples/03_Applications/ModbusSlaveCompliantPosition` runs `setup(TORQUE, 200)`
 and exposes the compliant-position profile over Modbus RTU at 500000 baud for the
-uStepper WiFi Shield ESPHome integration (`ustepper.yaml`):
+uStepper S32 WiFi Shield unified firmware (browser GUI, Home Assistant
+integration and RS485 gateway):
 
-- Loop Mode 2 (default, Compliant) + Operation Mode 0 (default, Absolute Angle):
+- Loop Mode 2 (Compliant) + Operation Mode 0 (Absolute Angle):
   target angle registers 8/9 are the compliant position reference (`setPosition`).
 - Loop Mode 3 (Direct Torque): direct torque command registers 47/48
   (`setTorque`); Operation Mode 17 is ignored in this loop mode.
 - Loop Mode 1 (Closed loop) / 0 (Open loop): standard motion modes 0..3. The
   sketch is TORQUE-calibrated at boot, so all four loop modes can be switched at
-  runtime from Modbus/ESPHome. The open/closed-loop direction comes from the
+  runtime from Modbus. The open/closed-loop direction comes from the
   electrical calibration sign (no mechanical probe); the angle coordinate is
   re-aligned to the torque position reference on each switch, including after
   `zeroPosition()`.
@@ -212,15 +213,17 @@ uStepper WiFi Shield ESPHome integration (`ustepper.yaml`):
 - Registers 30..51 configure compliance torque limit, global torque limit,
   yield band, response preset, manual position gains, quiet hold band, direct
   torque command, outputs enable and one-shot zero-position / clear-fault
-  commands. Register 23 is the one-shot compliant stop/hold command and Brake
-  Mode register 16 value 3 performs the same compliant stop/hold
-  (`setBrakeMode(COMPLIANTBRAKE)`); Brake Mode 0 freewheels in TORQUE mode.
+  commands. Register 23 is Stop and applies the selected Brake mode. Brake
+  Mode 16 value 3 is Compliant stop (`setBrakeMode(COMPLIANTBRAKE)`), value 0
+  is Freewheel, and values 1/2 (Cool brake/Hard brake) are not available in
+  Compliant or Direct torque. Hard brake uses the Run current in driver modes.
+  Registers 80..87 add non-blocking StallGuard homing.
 - Default max velocity is 500 RPM and max acceleration 100 rev/s² (set in the
-  example; also the defaults shown in ESPHome).
+  example).
 - Registers 52..69 report torque position, torque command, coil current,
   full-scale current, effective yield band, target error, velocity, status
   bits, faults and loop overruns.
-The ESPHome integration hides the manual gain registers 37/39/41; they
+The shield GUI hides the manual gain registers 37/39/41; they
 remain available on the Modbus register map for advanced tuning.
 Keep the shaft free and stationary during reset so the boot electrical-angle
 calibration succeeds; if it fails the sketch keeps answering Modbus and the

@@ -38,7 +38,8 @@ class UstepperS32;
 #define TORQUE 3	   /**< Value defining encoder-based torque/servo control mode*/
 #define PID CLOSEDLOOP /**< Value defining PID mode for normal library functions. only here for backwards compatibility*/
 
-// Unified loop modes exposed through Modbus register 22 / ESPHome
+// Unified loop modes exposed through Modbus register 22, the shield GUI
+// and the Home Assistant integration
 #define LOOP_OPEN 0          /**< Open-loop standard step/direction control (NORMAL) */
 #define LOOP_CLOSED 1        /**< Legacy closed-loop PID control (CLOSEDLOOP) */
 #define LOOP_COMPLIANT 2     /**< Torque-mode closed-loop compliant position control */
@@ -368,10 +369,10 @@ class UstepperS32
 	 *				HARDBRAKE 2 - This will make the motor brake by sending the full specified current through the coils. This will provide high holding torque, but will make the driver (and motor) dissipate power
 	 *				COMPLIANTBRAKE 3 - Calls stopCompliant(): stop and hold the current position with the compliant position loop (TORQUE-calibrated firmware; yields above compliance limit). In TORQUE mode FREEWHEELBRAKE releases the outputs; COOLBRAKE/HARDBRAKE remain standard-driver only.
 	 *
-	 * @param[in]   brakeCurrent (optional) -  if HARDBRAKE is use as mode, this argument can set the current to use for braking (0-100% of 2A).
-	 * 				If argument is not specified, the motor will brake with 25% of max current
+	 * @param[in]   brakeCurrent (optional) -  if HARDBRAKE is used as mode, this argument sets the current to use for braking (0-100% of 2A).
+	 * 				If not specified, the configured Run current is used so Hard brake matches Run current.
 	*/
-	void setBrakeMode(uint8_t mode, float brakeCurrent = 25.0);
+	void setBrakeMode(uint8_t mode, float brakeCurrent = -1.0);
 
 	/**
 	 * @brief      	This method reenables the PID after being disabled.

@@ -173,6 +173,11 @@ void ModbusUtils::handleModbus(UstepperS32 *stepper) {
                             (loopModeRequested == LOOP_COMPLIANT);
         uint8_t requested = legacyDirect ? (uint8_t)LOOP_DIRECT_TORQUE : loopModeRequested;
         uint8_t currentLoop = stepper->getLoopMode();
+        if (requested != currentLoop && homingRunning()) {
+            // Homing owns the drive until it finishes or is aborted.
+            loopModeRequested = currentLoop;
+            requested = currentLoop;
+        }
         if (requested != currentLoop) {
             if (stepper->setLoopMode(requested)) {
                 previousMode = 0xFF;
@@ -264,7 +269,7 @@ void ModbusUtils::handleModbus(UstepperS32 *stepper) {
             writeFloatAt(64, 0.0f);
             // Keep bit0 (torque ready) visible while the drive is in
             // open/closed loop: the sketch stays TORQUE-calibrated and the
-            // GUI needs this to offer Spring/Force after switching back.
+            // GUI needs this to offer Compliant/Direct torque after switching back.
             mb.Hreg(66, stepper->isTorqueReady() ? 0x0001 : 0);
             mb.Hreg(67, (uint16_t)stepper->getTorqueFault());
             mb.Hreg(68, 0);
@@ -275,14 +280,23 @@ void ModbusUtils::handleModbus(UstepperS32 *stepper) {
     // Brake mode register (16): apply on change.
     // 0 freewheel, 1 cool brake, 2 hard brake (standard driver modes),
     // 3 compliant stop/hold at current position (TORQUE-calibrated firmware).
+    // Cool brake and Hard brake are step-driver modes and are not available in
+    // Compliant or Direct torque. Hard brake always uses the Run current.
     uint16_t brakeMode = mb.Hreg(16);
     if (brakeMode != shadowBrakeMode) {
         shadowBrakeMode = brakeMode;
+        if (homingRunning()) {
+            abortHoming(stepper, MODBUS_RESULT_ABORTED);
+        }
         if (brakeMode == COMPLIANTBRAKE) {
-            applyCompliantStop(stepper);
+            applyBrakeStop(stepper);
             opModeReg = mb.Hreg(17);
         } else if (brakeMode <= HARDBRAKE) {
-            stepper->setBrakeMode((uint8_t)brakeMode);
+            if (brakeMode == HARDBRAKE) {
+                stepper->setBrakeMode((uint8_t)brakeMode, (float)shadowRunCurrent);
+            } else {
+                stepper->setBrakeMode((uint8_t)brakeMode, (float)shadowRunCurrent);
+            }
             if (brakeMode == FREEWHEELBRAKE) {
                 freewheelActive = true;
             } else if (!(stepper->mode == TORQUE && stepper->torqueReady)) {
@@ -293,17 +307,21 @@ void ModbusUtils::handleModbus(UstepperS32 *stepper) {
         }
     }
 
-    // Running current register (24): single integer percent, apply on change.
+    // Run current register (24): single integer percent, apply on change.
+    // Hard brake uses the same current, so re-apply it when this changes.
     uint16_t runCurrent = mb.Hreg(24);
     if (runCurrent != shadowRunCurrent) {
         shadowRunCurrent = runCurrent;
         if (runCurrent <= 100 && !torqueMode) {
             stepper->setCurrent((double)runCurrent);
+            if (shadowBrakeMode == HARDBRAKE) {
+                stepper->setBrakeMode(HARDBRAKE, (float)runCurrent);
+            }
         }
     }
 
     // Max acceleration (registers 18/19): float, revolutions/s^2
-    // -> fullsteps/s^2 (the pre-existing Modbus/ESPHome contract).
+    // -> fullsteps/s^2 (the Modbus master contract).
     float maxAccel = readFloatAt(18);
     if (isValidFloat(maxAccel) && maxAccel > 0.0f) {
         if (maxAccel > 1.0e6f) {
@@ -421,7 +439,7 @@ void ModbusUtils::handleModbus(UstepperS32 *stepper) {
     if (compliantStopCmd != shadowCompliantStopCmd) {
         shadowCompliantStopCmd = compliantStopCmd;
         if (compliantStopCmd != 0) {
-            applyCompliantStop(stepper);
+            applyBrakeStop(stepper);
             opModeReg = mb.Hreg(17);
         }
         mb.Hreg(23, 0);
@@ -655,21 +673,37 @@ void ModbusUtils::floatToRegisters(float value, uint16_t *regs) {
     regs[1] = data.u[1]; // High part of the float
 }
 
-void ModbusUtils::applyCompliantStop(UstepperS32 *stepper) {
+void ModbusUtils::applyBrakeStop(UstepperS32 *stepper) {
     if (stepper == nullptr) {
         return;
     }
     // Any explicit stop also ends live streaming and trajectory playback so
     // they cannot resume on the next loop iteration.
     clearExtendedMotion(stepper);
-    // On a TORQUE-calibrated sketch this enters compliant hold. On a normal
-    // sketch it performs stop(HARD) and returns false; the mirror/mode sync
-    // below must still run, otherwise a legacy speed command (mode 1) would
-    // immediately call setRPM() again with the old register-10 value.
-    stepper->stopCompliant();
-    // An explicit Stop/Hold ends freewheel intent: it may energise compliant
-    // hold (subject to latched faults).
-    freewheelActive = false;
+
+    uint16_t brakeMode = mb.Hreg(16);
+    if (brakeMode > COMPLIANTBRAKE) {
+        brakeMode = COMPLIANTBRAKE;
+    }
+    const bool torqueMode = (stepper->mode == TORQUE) && stepper->torqueReady;
+
+    if (torqueMode) {
+        if (brakeMode == FREEWHEELBRAKE) {
+            stepper->setBrakeMode(FREEWHEELBRAKE);
+            freewheelActive = true;
+        } else {
+            // Compliant stop is the torque-mode stop/hold. Cool brake and
+            // Hard brake are step-driver modes and are not available here.
+            stepper->stopCompliant();
+            freewheelActive = false;
+        }
+    } else {
+        stepper->stop(HARD);
+        // 0 freewheel, 1 cool, 2 hard (uses Run current), 3 compliant stop.
+        stepper->setBrakeMode((uint8_t)brakeMode, (float)shadowRunCurrent);
+        freewheelActive = (brakeMode == FREEWHEELBRAKE);
+    }
+
     // Sync the mirrors and switch Operation Mode to Absolute Angle with the
     // target at the current position so legacy processing cannot resume an old
     // command/target.
@@ -738,6 +772,25 @@ struct ExtState {
     ExtInputState inputs[MODBUS_INPUT_COUNT];
     bool gateClosed = false;
     bool holdLatched = false;
+
+    // Non-blocking StallGuard homing (registers 80..87)
+    uint16_t homingState = 0;      // 0 idle, 1 homing, 2 completed, 3 failed
+    uint16_t homingResult = 0;
+    uint16_t homingControlShadow = 0;
+    uint8_t homingPrevLoop = LOOP_CLOSED;
+    bool homingPrevOutputs = false;
+    bool homingPrevStallWasEnabled = false;
+    int8_t homingPrevStallThreshold = 4;
+    bool homingPrevStallStop = false;
+    float homingPrevStallRpm = 10.0f;
+    int8_t homingStallThreshold = 4;
+    bool homingStallStop = true;
+    float homingStallRpm = 40.0f;
+    uint32_t homingStartedMs = 0;
+    uint32_t homingTimeoutMs = 60000;
+    float homingRpm = 40.0f;
+    bool homingArmed = false;
+    bool homingDirCw = true;
 
     // Trajectory playback
     uint16_t trajState = 0;
@@ -808,7 +861,7 @@ void ModbusUtils::initExtended(UstepperS32 *stepper, bool torqueCapable) {
     }
 
     uint16_t caps = MODBUS_CAP_STREAM | MODBUS_CAP_TRAJECTORY |
-                    MODBUS_CAP_IO | MODBUS_CAP_STREAM_MODES;
+                    MODBUS_CAP_IO | MODBUS_CAP_STREAM_MODES | MODBUS_CAP_HOMING;
     if (torqueCapable) {
         caps |= MODBUS_CAP_TORQUE;
     }
@@ -821,6 +874,14 @@ void ModbusUtils::initExtended(UstepperS32 *stepper, bool torqueCapable) {
     mb.Hreg(MODBUS_REG_LAST_OPCODE, 0);
     mb.Hreg(MODBUS_REG_INPUT_STATES, 0);
     mb.Hreg(MODBUS_REG_STREAM_TIMEOUT, (uint16_t)ext.streamTimeoutMs);
+    // Homing defaults: 40 RPM, CW, threshold 4, 60 s timeout.
+    writeFloatAt(MODBUS_REG_HOMING_VELOCITY, 40.0f);
+    mb.Hreg(MODBUS_REG_HOMING_DIRECTION, CW);
+    mb.Hreg(MODBUS_REG_HOMING_THRESHOLD, (uint16_t)(int16_t)4);
+    mb.Hreg(MODBUS_REG_HOMING_TIMEOUT, 60);
+    mb.Hreg(MODBUS_REG_HOMING_CONTROL, 0);
+    mb.Hreg(MODBUS_REG_HOMING_STATE, 0);
+    mb.Hreg(MODBUS_REG_HOMING_RESULT, MODBUS_RESULT_OK);
     for (uint8_t i = 0; i < MODBUS_INPUT_COUNT; i++) {
         mb.Hreg(MODBUS_REG_INPUT_BASE + i * 2, 0);
         mb.Hreg(MODBUS_REG_INPUT_BASE + i * 2 + 1, 0);
@@ -838,7 +899,9 @@ void ModbusUtils::initExtended(UstepperS32 *stepper, bool torqueCapable) {
 }
 
 void ModbusUtils::clearExtendedMotion(UstepperS32 *stepper) {
-    (void)stepper;
+    if (homingRunning()) {
+        abortHoming(stepper, MODBUS_RESULT_ABORTED);
+    }
     ext.streamActive = false;
     ext.streamControlShadow = 0;
     ext.streamSeqShadow = 0;
@@ -859,6 +922,239 @@ void ModbusUtils::clearExtendedMotion(UstepperS32 *stepper) {
     mb.Hreg(MODBUS_REG_TRAJ_CONSUMED, 0);
 }
 
+bool ModbusUtils::homingRunning() {
+    return ext.homingState == 1;
+}
+
+void ModbusUtils::startHoming(UstepperS32 *stepper, uint32_t now) {
+    if (stepper == nullptr || !ext.initialized) {
+        return;
+    }
+    if (homingRunning()) {
+        ext.homingState = 3;
+        ext.homingResult = MODBUS_RESULT_BUSY;
+        mb.Hreg(MODBUS_REG_HOMING_STATE, ext.homingState);
+        mb.Hreg(MODBUS_REG_HOMING_RESULT, ext.homingResult);
+        ext.lastOpcode = MODBUS_EXT_OPCODE_HOMING;
+        ext.lastResult = ext.homingResult;
+        mb.Hreg(MODBUS_REG_LAST_OPCODE, ext.lastOpcode);
+        mb.Hreg(MODBUS_REG_LAST_RESULT, ext.lastResult);
+        return;
+    }
+
+    float rpm = readFloatAt(MODBUS_REG_HOMING_VELOCITY);
+    uint16_t direction = mb.Hreg(MODBUS_REG_HOMING_DIRECTION);
+    int16_t threshold = (int16_t)mb.Hreg(MODBUS_REG_HOMING_THRESHOLD);
+    uint16_t timeoutSec = mb.Hreg(MODBUS_REG_HOMING_TIMEOUT);
+    bool valid = isValidFloat(rpm) && rpm >= 10.0f && rpm <= 1000.0f &&
+                 direction <= 1 && threshold >= -64 && threshold <= 63 &&
+                 timeoutSec >= 1 && timeoutSec <= 600;
+
+    auto fail = [&](uint16_t result) {
+        ext.homingState = 3;
+        ext.homingResult = result;
+        mb.Hreg(MODBUS_REG_HOMING_STATE, ext.homingState);
+        mb.Hreg(MODBUS_REG_HOMING_RESULT, ext.homingResult);
+        ext.lastOpcode = MODBUS_EXT_OPCODE_HOMING;
+        ext.lastResult = result;
+        mb.Hreg(MODBUS_REG_LAST_OPCODE, ext.lastOpcode);
+        mb.Hreg(MODBUS_REG_LAST_RESULT, ext.lastResult);
+    };
+
+    if (!valid) {
+        fail(MODBUS_RESULT_INVALID);
+        return;
+    }
+    if (stepper->mode == DROPIN) {
+        fail(MODBUS_RESULT_UNAVAILABLE);
+        return;
+    }
+
+    // Remember the loop mode and torque output state so homing can restore
+    // them afterwards. Compliant and Direct torque temporarily use Closed loop.
+    ext.homingPrevLoop = stepper->getLoopMode();
+    bool torqueMode = (stepper->mode == TORQUE) && stepper->torqueReady;
+    ext.homingPrevOutputs = torqueMode ? stepper->torque.isOutputsEnabled() : false;
+
+    // Any homing start ends live streams and trajectories first.
+    clearExtendedMotion(stepper);
+
+    if (ext.homingPrevLoop == LOOP_COMPLIANT || ext.homingPrevLoop == LOOP_DIRECT_TORQUE) {
+        if (!stepper->setLoopMode(LOOP_CLOSED)) {
+            fail(MODBUS_RESULT_UNAVAILABLE);
+            return;
+        }
+    } else if (ext.homingPrevLoop != LOOP_OPEN && ext.homingPrevLoop != LOOP_CLOSED) {
+        fail(MODBUS_RESULT_UNAVAILABLE);
+        return;
+    }
+
+    // Make sure no old operation mode command can resume after homing.
+    stepper->stop(HARD);
+    mb.Hreg(17, 0);
+    for (uint8_t i = 0; i < 4; i++) {
+        lastCommandSeq[i] = 0;
+        mb.Hreg(12 + i, 0);
+    }
+    previousMode = 0xFF;
+    commandState = CMD_STATE_IDLE;
+    absTargetValid = false;
+
+    // Save the user's StallGuard configuration and configure homing directly
+    // on the driver, like moveToEnd() does for sketch-based homing.
+    ext.homingPrevStallWasEnabled = stepper->stallEnabled;
+    ext.homingPrevStallThreshold = stepper->stallThreshold;
+    ext.homingPrevStallStop = stepper->stallStop;
+    ext.homingPrevStallRpm = stepper->stallRpm;
+    ext.homingStallThreshold = (int8_t)threshold;
+    ext.homingStallStop = true;
+    ext.homingStallRpm = rpm;
+    ext.homingRpm = rpm;
+    ext.homingDirCw = (direction == CW);
+    ext.homingStartedMs = now;
+    ext.homingTimeoutMs = (uint32_t)timeoutSec * 1000UL;
+    ext.homingArmed = false;
+
+    ext.homingState = 1;
+    ext.homingResult = MODBUS_RESULT_OK;
+    mb.Hreg(MODBUS_REG_HOMING_STATE, ext.homingState);
+    mb.Hreg(MODBUS_REG_HOMING_RESULT, ext.homingResult);
+    ext.lastOpcode = MODBUS_EXT_OPCODE_HOMING;
+    ext.lastResult = MODBUS_RESULT_OK;
+    mb.Hreg(MODBUS_REG_LAST_OPCODE, ext.lastOpcode);
+    mb.Hreg(MODBUS_REG_LAST_RESULT, ext.lastResult);
+
+    // Start the search speed now; StallGuard is armed after 100 ms so the
+    // initial acceleration cannot look like a stall.
+    stepper->setRPM(ext.homingDirCw ? ext.homingRpm : -ext.homingRpm);
+}
+
+void ModbusUtils::updateHoming(UstepperS32 *stepper, uint32_t now) {
+    if (!homingRunning() || stepper == nullptr) {
+        return;
+    }
+    if ((uint32_t)(now - ext.homingStartedMs) >= ext.homingTimeoutMs) {
+        finishHoming(stepper, false, MODBUS_RESULT_TIMEOUT);
+        return;
+    }
+    if (!ext.homingArmed) {
+        if ((uint32_t)(now - ext.homingStartedMs) < 100) {
+            return;
+        }
+        stepper->enableStallguard(ext.homingStallThreshold, true, ext.homingStallRpm);
+        ext.homingArmed = true;
+        return;
+    }
+    if (stepper->isStalled()) {
+        finishHoming(stepper, true, MODBUS_RESULT_OK);
+    }
+}
+
+void ModbusUtils::finishHoming(UstepperS32 *stepper, bool completed, uint16_t result) {
+    if (stepper == nullptr) {
+        return;
+    }
+    const uint8_t prevLoop = ext.homingPrevLoop;
+    const bool prevOutputs = ext.homingPrevOutputs;
+
+    stepper->setRPM(0);
+    stepper->stop(HARD);
+    stepper->clearStall();
+    stepper->disableStallguard();
+    if (ext.homingPrevStallWasEnabled) {
+        stepper->enableStallguard(ext.homingPrevStallThreshold, ext.homingPrevStallStop, ext.homingPrevStallRpm);
+    }
+    stepper->stallThreshold = ext.homingPrevStallThreshold;
+    stepper->stallStop = ext.homingPrevStallStop;
+    stepper->stallRpm = ext.homingPrevStallRpm;
+    stepper->stallEnabled = ext.homingPrevStallWasEnabled;
+    ext.homingArmed = false;
+
+    if (completed) {
+        stepper->encoder.setHome();
+    }
+
+    ext.homingState = completed ? 2 : 3;
+    ext.homingResult = result;
+    uint16_t finalResult = result;
+    freewheelActive = false;
+
+    if (prevLoop == LOOP_COMPLIANT || prevLoop == LOOP_DIRECT_TORQUE) {
+        if (stepper->setLoopMode(prevLoop)) {
+            if (completed) {
+                stepper->zeroPosition();
+                stepper->setPosition(0.0f);
+            }
+            if (prevOutputs) {
+                stepper->enableTorqueOutputs();
+                if (completed) {
+                    stepper->setPosition(0.0f);
+                } else {
+                    stepper->setPosition(stepper->getPositionDeg());
+                }
+                if (prevLoop == LOOP_DIRECT_TORQUE) {
+                    stepper->setTorque(0.0f);
+                }
+                freewheelActive = false;
+            } else {
+                stepper->freewheelTorque();
+                freewheelActive = true;
+            }
+            float target = stepper->getPositionDeg();
+            if (completed) {
+                target = 0.0f;
+            }
+            writeFloatAt(8, target);
+            lastAbsTarget = target;
+        } else if (completed) {
+            finalResult = MODBUS_RESULT_UNAVAILABLE;
+            ext.homingState = 3;
+            ext.homingResult = finalResult;
+        }
+    } else {
+        float currentAngle = stepper->closedLoopMeasuredInvert
+                                 ? -stepper->encoder.getAngleMoved()
+                                 : stepper->encoder.getAngleMoved();
+        if (completed) {
+            currentAngle = 0.0f;
+        }
+        writeFloatAt(8, currentAngle);
+        lastAbsTarget = currentAngle;
+    }
+
+    // Homing ends in a clean stopped state. Clear legacy commands/targets so
+    // an old speed or move command cannot resume.
+    mb.Hreg(17, 0);
+    for (uint8_t i = 0; i < 4; i++) {
+        lastCommandSeq[i] = 0;
+        mb.Hreg(12 + i, 0);
+    }
+    previousMode = 0xFF;
+    commandState = CMD_STATE_IDLE;
+    absTargetValid = false;
+
+    uint16_t actualLoop = stepper->getLoopMode();
+    if (mb.Hreg(22) != actualLoop) {
+        mb.Hreg(22, actualLoop);
+    }
+    loopModeRequested = (uint8_t)actualLoop;
+    shadowLoopMode = actualLoop;
+    mb.Hreg(MODBUS_REG_HOMING_CONTROL, 0);
+    mb.Hreg(MODBUS_REG_HOMING_STATE, ext.homingState);
+    mb.Hreg(MODBUS_REG_HOMING_RESULT, ext.homingResult);
+    ext.lastOpcode = MODBUS_EXT_OPCODE_HOMING;
+    ext.lastResult = finalResult;
+    mb.Hreg(MODBUS_REG_LAST_OPCODE, ext.lastOpcode);
+    mb.Hreg(MODBUS_REG_LAST_RESULT, ext.lastResult);
+}
+
+void ModbusUtils::abortHoming(UstepperS32 *stepper, uint16_t result) {
+    if (!homingRunning()) {
+        return;
+    }
+    finishHoming(stepper, false, result);
+}
+
 bool ModbusUtils::handleExtended(UstepperS32 *stepper, bool torqueMode, bool dropinMode) {
     if (!ext.initialized || stepper == nullptr || dropinMode) {
         return false;
@@ -866,39 +1162,32 @@ bool ModbusUtils::handleExtended(UstepperS32 *stepper, bool torqueMode, bool dro
 
     const uint32_t now = millis();
 
-    // Stop streaming/playback first, then hold the current shaft position.
-    // If the torque outputs were explicitly released (freewheel), never let a
-    // watchdog or input hold re-energise the motor: just end extended motion.
+    // Stop streaming/playback first, then stop using the selected brake mode.
+    // An explicit freewheel (Freewheel button, brake mode 0 or outputs-off)
+    // must never be re-energised by a watchdog or input hold.
     auto stopAndHold = [&]() {
         const bool outputsReleased = (stepper->mode == TORQUE) && stepper->torqueReady &&
                                      !stepper->torque.isOutputsEnabled();
-        // Only an explicit freewheel (brake command, outputs-off command or
-        // Freewheel button) suppresses the hold. Register 16 defaults to 0,
-        // so it must NOT be used as the indicator by itself: otherwise normal
-        // operation would always look freewheeled and direct torque release
-        // would leave torque running instead of entering compliant hold.
-        const bool freewheelRequested = freewheelActive || outputsReleased;
-        if (freewheelRequested) {
+        if (freewheelActive || outputsReleased) {
             clearExtendedMotion(stepper);
             mb.Hreg(17, 0);
             if (stepper->mode == TORQUE && stepper->torqueReady) {
+                stepper->setBrakeMode(FREEWHEELBRAKE);
                 writeFloatAt(8, stepper->torque.getPositionDeg());
+                freewheelActive = true;
             } else {
                 stepper->stop(FREEWHEELBRAKE);
+                stepper->setBrakeMode(FREEWHEELBRAKE, (float)shadowRunCurrent);
+                freewheelActive = true;
                 float currentAngle = stepper->closedLoopMeasuredInvert
                                          ? -stepper->encoder.getAngleMoved()
                                          : stepper->encoder.getAngleMoved();
                 writeFloatAt(8, currentAngle);
+                lastAbsTarget = currentAngle;
             }
         } else {
-            applyCompliantStop(stepper);
+            applyBrakeStop(stepper);
             mb.Hreg(17, 0);
-            if (stepper->mode != TORQUE && stepper->fullSteps > 0) {
-                float currentAngle = stepper->closedLoopMeasuredInvert
-                                         ? -stepper->encoder.getAngleMoved()
-                                         : stepper->encoder.getAngleMoved();
-                writeFloatAt(8, currentAngle);
-            }
         }
         previousMode = 0xFF;
         commandState = CMD_STATE_IDLE;
@@ -983,10 +1272,7 @@ bool ModbusUtils::handleExtended(UstepperS32 *stepper, bool torqueMode, bool dro
     }
     mb.Hreg(MODBUS_REG_INPUT_STATES, inputMask);
 
-    // Hold inputs latch while the contact is active. The latch starts on the
-    // first active state (even if it was already closed when configured) and
-    // blocks new streams/replays until the contact is released. The event
-    // counter lets the ESP32 clear its local stream/playback ownership.
+    // --- Non-blocking StallGuard homing (registers 80..87). ---
     bool holdNow = false;
     for (uint8_t i = 0; i < MODBUS_INPUT_COUNT; i++) {
         const uint16_t cfg = mb.Hreg(MODBUS_REG_INPUT_BASE + i * 2);
@@ -995,6 +1281,66 @@ bool ModbusUtils::handleExtended(UstepperS32 *stepper, bool torqueMode, bool dro
             holdNow = true;
         }
     }
+    uint16_t homeCtrl = mb.Hreg(MODBUS_REG_HOMING_CONTROL);
+    if (homeCtrl != 0) {
+        mb.Hreg(MODBUS_REG_HOMING_CONTROL, 0);
+        if (homeCtrl == 1) {
+            if (holdNow || gateNow) {
+                ext.homingState = 3;
+                ext.homingResult = holdNow ? MODBUS_RESULT_HOLD_ACTIVE : MODBUS_RESULT_GATE_CLOSED;
+                mb.Hreg(MODBUS_REG_HOMING_STATE, ext.homingState);
+                mb.Hreg(MODBUS_REG_HOMING_RESULT, ext.homingResult);
+                ext.lastOpcode = MODBUS_EXT_OPCODE_HOMING;
+                ext.lastResult = ext.homingResult;
+                mb.Hreg(MODBUS_REG_LAST_OPCODE, ext.lastOpcode);
+                mb.Hreg(MODBUS_REG_LAST_RESULT, ext.lastResult);
+            } else {
+                startHoming(stepper, now);
+            }
+        } else if (homeCtrl == 2) {
+            abortHoming(stepper, MODBUS_RESULT_ABORTED);
+        } else {
+            ext.homingState = 3;
+            ext.homingResult = MODBUS_RESULT_INVALID;
+            mb.Hreg(MODBUS_REG_HOMING_STATE, ext.homingState);
+            mb.Hreg(MODBUS_REG_HOMING_RESULT, ext.homingResult);
+            ext.lastOpcode = MODBUS_EXT_OPCODE_HOMING;
+            ext.lastResult = ext.homingResult;
+            mb.Hreg(MODBUS_REG_LAST_OPCODE, ext.lastOpcode);
+            mb.Hreg(MODBUS_REG_LAST_RESULT, ext.lastResult);
+        }
+    }
+    if (homingRunning()) {
+        // Discard stream/trajectory commands while homing owns the drive.
+        if (mb.Hreg(MODBUS_REG_STREAM_CONTROL) != 0) {
+            mb.Hreg(MODBUS_REG_STREAM_CONTROL, 0);
+        }
+        if (mb.Hreg(MODBUS_REG_TRAJ_CONTROL) != 0) {
+            mb.Hreg(MODBUS_REG_TRAJ_CONTROL, 0);
+        }
+        if (mb.Hreg(17) != 0) {
+            mb.Hreg(17, 0);
+        }
+        ext.holdLatched = holdNow;
+        ext.gateClosed = gateNow;
+        if (holdNow) {
+            abortHoming(stepper, MODBUS_RESULT_HOLD_ACTIVE);
+            stopAndHold();
+            return true;
+        }
+        if (gateNow) {
+            abortHoming(stepper, MODBUS_RESULT_GATE_CLOSED);
+            stopAndHold();
+            return true;
+        }
+        updateHoming(stepper, now);
+        return true;
+    }
+
+    // Hold inputs latch while the contact is active. The latch starts on the
+    // first active state (even if it was already closed when configured) and
+    // blocks new streams/replays until the contact is released. The event
+    // counter lets the ESP32 clear its local stream/playback ownership.
     if (holdNow && !ext.holdLatched) {
         stopAndHold();
         for (uint8_t i = 0; i < MODBUS_INPUT_COUNT; i++) {

@@ -59,15 +59,29 @@ class UstepperS32;
 #define MODBUS_REG_TRAJ_SAMPLE       120 // 120..123: pos float low, pos float high, sequence, reserved
 #define MODBUS_TRAJ_CAPACITY         128
 
+// Non-blocking StallGuard homing (registers 80..87).
+#define MODBUS_REG_HOMING_VELOCITY   80  // 80..81 read/write float RPM (10..1000)
+#define MODBUS_REG_HOMING_DIRECTION  82  // read/write 0 = CCW, 1 = CW
+#define MODBUS_REG_HOMING_THRESHOLD  83  // read/write signed int16 StallGuard threshold (-64..63)
+#define MODBUS_REG_HOMING_TIMEOUT    84  // read/write timeout in seconds (1..600)
+#define MODBUS_REG_HOMING_CONTROL    85  // write: 1 start, 2 abort; auto-clears to 0
+#define MODBUS_REG_HOMING_STATE      86  // read: 0 idle, 1 homing, 2 completed, 3 failed
+#define MODBUS_REG_HOMING_RESULT     87  // read: 0 ok, 1 invalid, 2 unavailable, 3 busy, 4 gate closed, 5 hold active, 6 aborted, 7 timeout
+
+#define MODBUS_CAP_HOMING            0x0020
+
 #define MODBUS_EXT_OPCODE_STREAM   1
 #define MODBUS_EXT_OPCODE_TRAJ     2
 #define MODBUS_EXT_OPCODE_INPUT    3
+#define MODBUS_EXT_OPCODE_HOMING   4
 #define MODBUS_RESULT_OK             0
 #define MODBUS_RESULT_INVALID        1
 #define MODBUS_RESULT_UNAVAILABLE    2
 #define MODBUS_RESULT_BUSY           3
 #define MODBUS_RESULT_GATE_CLOSED    4
 #define MODBUS_RESULT_HOLD_ACTIVE    5
+#define MODBUS_RESULT_ABORTED        6
+#define MODBUS_RESULT_TIMEOUT        7
 
 // Command state machine states
 #define CMD_STATE_IDLE       0
@@ -79,7 +93,7 @@ class UstepperS32;
  *
  * Register map (holding registers, 16-bit). 32-bit floats are little-endian
  * word order: LOW word at the lower address, HIGH word at address+1
- * (ESPHome value_type FP32_R).
+ * (the mapping also used by the ESPHome FP32_R value type).
  *
  *  0..1   Encoder angle moved (float, degrees, cumulative)
  *  2..3   Driver RPM (float, sign = direction)
@@ -103,9 +117,9 @@ class UstepperS32;
  *         Mirrors the active mode; switching 0/1 <-> 2/3 at runtime requires
  *         a TORQUE-calibrated firmware (otherwise 2/3 are rejected and the
  *         register reverts to 0/1).
- * 23      Command: compliant stop / hold current position (write non-zero,
+ * 23      Command: stop and apply the selected Brake mode (write non-zero,
  *         auto-clears to 0)
- * 24      Running current (uint16, percent 0..100)
+ * 24      Run current (uint16, percent 0..100)
  * 25..29  Reserved
  *
  * Compliant position / torque profile (TORQUE mode; writes ignored otherwise):
@@ -140,13 +154,29 @@ class UstepperS32;
  * 69      Electrical calibration failure reason (0 = OK, 1 encoder read,
  *         2 sign test, 3 minimum move, 4 asymmetry)
  *
+ * Extended profile (registers 70..127):
+ * 70      Profile version (2)
+ * 71      Capability bitmask (0x0001 torque, 0x0002 stream, 0x0004 trajectory,
+ *         0x0008 inputs, 0x0010 stream modes, 0x0020 homing)
+ * 72..78  Stream status/epoch/result/opcode/input states/timeout
+ * 80..81  Homing velocity (float RPM, 10..1000)
+ * 82      Homing direction (0 = CCW, 1 = CW)
+ * 83      Homing StallGuard threshold (signed int16, -64..63)
+ * 84      Homing timeout in seconds (1..600)
+ * 85      Homing command (write 1 = start, 2 = abort; auto-clears)
+ * 86      Homing state (0 idle, 1 homing, 2 completed, 3 failed)
+ * 87      Homing result (0 ok, 1 invalid, 2 unavailable, 3 busy,
+ *         4 gate closed, 5 hold active, 6 aborted, 7 timeout)
+ *
  * Settings are applied only when their value changes. In DROPIN mode motion
  * commands and loop mode are ignored. In open/closed loop modes motion modes
  * 0..3 apply; in compliant mode 0..3 apply (speed is a compliant velocity
  * reference); in direct torque mode registers 47/48 command torque and motion
  * mode 17 is ignored. In torque mode brake mode 0 freewheels the outputs and
- * brake mode 3 performs a compliant stop/hold; running-current and cool/hard
- * standstill brake writes remain ignored.
+ * brake mode 3 performs a compliant stop/hold. Cool brake and Hard brake are
+ * step-driver modes and are not available in Compliant or Direct torque.
+ * Hard brake uses the current Run current (register 24). The Stop/Hold
+ * command (register 23) applies the currently selected brake mode.
  */
 class ModbusUtils {
 public:
@@ -155,7 +185,8 @@ public:
      * @param stepper Reference to the UstepperS32 object.
      * @param id Modbus slave ID.
      * @param baud Baud rate for Modbus communication (must match the Modbus
-     *             master; the uStepper WiFi shield ESPHome example uses 9600).
+     *             master; the uStepper S32 WiFi Shield unified firmware uses
+ *             500000).
      * @param port Optional Stream to use instead of Serial2 (e.g. &Serial for
      *             USB CDC or another UART). The caller must call port->begin()
      *             itself when a custom port is passed. Modbus RTU defaults to
@@ -237,8 +268,15 @@ private:
      */
     static bool isValidFloat(float value);
 
-    /** Execute compliant stop/hold and sync loop mode, operation mode and target registers. */
-    static void applyCompliantStop(UstepperS32 *stepper);
+    /** Stop with the selected brake mode and sync loop mode, operation mode and targets. */
+    static void applyBrakeStop(UstepperS32 *stepper);
+
+    /** Start/update/finish non-blocking homing (registers 80..87). */
+    static void startHoming(UstepperS32 *stepper, uint32_t now);
+    static void updateHoming(UstepperS32 *stepper, uint32_t now);
+    static void finishHoming(UstepperS32 *stepper, bool completed, uint16_t result);
+    static void abortHoming(UstepperS32 *stepper, uint16_t result);
+    static bool homingRunning();
 
     /** Initialise the extended profile registers (70..127). */
     static void initExtended(UstepperS32 *stepper, bool torqueCapable);

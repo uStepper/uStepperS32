@@ -27,7 +27,7 @@
 // Modbus slave ID
 #define SLAVE_ID 1
 
-// Register addresses (based on ESPHome config)
+// Register addresses from the Modbus register map
 #define REG_MOVE_ANGLE      14  // Relative angle move (FP32)
 #define REG_ANGLE_MOVED      0  // Encoder angle moved (FP32)
 #define REG_MOTOR_STATE      6  // Motor state (U_WORD)
@@ -72,9 +72,9 @@ void setup() {
   delay(1000); // Let everything settle
 
   // --- Motor Configuration ---
-  modbus.writeSingleRegister(REG_BRAKE_MODE, 1);    // Cool brake
+  modbus.writeSingleRegister(REG_BRAKE_MODE, 1);    // Cool brake (0 Freewheel, 1 Cool brake, 2 Hard brake, 3 Compliant stop)
   delay(20);
-  modbus.writeSingleRegister(REG_RUN_CURRENT, 20);  // 30% current
+  modbus.writeSingleRegister(REG_RUN_CURRENT, 20);  // Run current 20%
   delay(20);
   modbus.writeSingleRegister(REG_MODE, 3);          // Relative angle mode
   delay(20);

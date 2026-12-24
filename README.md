@@ -26,7 +26,7 @@ search and a dark mode.
 | Apply a direct torque command | [Direct torque](https://ustepper.com/docs/usteppers32/html/concepts/direct-torque.html) · [Apply direct torque](https://ustepper.com/docs/usteppers32/html/guides/direct-torque.html) |
 | Read the encoder, calibrate it or detect stalls | [Encoder & closed loop](https://ustepper.com/docs/usteppers32/html/concepts/closed-loop.html) · [Read feedback & detect stalls](https://ustepper.com/docs/usteppers32/html/guides/feedback-and-stalls.html) |
 | Reduce cogging / detent torque | [Compensate cogging](https://ustepper.com/docs/usteppers32/html/guides/cogging-compensation.html) |
-| Use Modbus RTU or ESPHome | [Control over Modbus](https://ustepper.com/docs/usteppers32/html/guides/modbus.html) · [Modbus register map](https://ustepper.com/docs/usteppers32/html/reference/modbus-registers.html) |
+| Use Modbus RTU, the WiFi Shield or Home Assistant | [Control over Modbus](https://ustepper.com/docs/usteppers32/html/guides/modbus.html) · [Modbus register map](https://ustepper.com/docs/usteppers32/html/reference/modbus-registers.html) |
 | Look up an API method, unit or fault code | [API reference](https://ustepper.com/docs/usteppers32/html/reference/api/index.html) · [Constants, units & fault codes](https://ustepper.com/docs/usteppers32/html/reference/constants-and-codes.html) |
 | Understand current scaling, calibration and timing | [Torque controller in detail](https://ustepper.com/docs/usteppers32/html/reference/torque-control.html) |
 | Browse complete, runnable sketches | [Example gallery](https://ustepper.com/docs/usteppers32/html/reference/examples/index.html) |
