@@ -50,7 +50,7 @@ class TorqueController
 	void setTorqueLimit(float percent);
 	void setComplianceTorque(float percent);
 	void setPositionDeg(float degrees);
-	/** Immediate reference update used by rig/calibration sweeps (no trajectory ramp). */
+	/** Immediate reference update used by calibration sweeps (no trajectory ramp). */
 	void setPositionImmediate(float degrees);
 	void setPositionGains(float kp, float kd, float ki);
 	void setResponse(uint8_t level);
@@ -65,14 +65,17 @@ class TorqueController
 	 *  drive is set to zero until |error| exceeds exitDeg or the exit speed. */
 	void setHoldBand(float enterDeg, float exitDeg = -1.0f);
 	void setHoldBandSpeed(float enterDegPerSec, float exitDegPerSec);
+	/** Largest small-signal stiffness used by the automatic response presets
+	 *  (percent rated torque per mechanical degree). */
+	static constexpr float AUTO_KP_MAX = 4.5f;
 	void zeroPosition(void);
 	void setMaxVelAcc(float velDegPerSec, float accDegPerSec2);
 	void setRated(float ratedTorqueNm, float ratedCurrentA);
 	/** Yield band in mechanical degrees: spring up to limit inside, constant torque outside. */
 	void setYieldBandDeg(float deg);
 	float getYieldBandDeg(void) const { return yieldBandDeg; }
-	/** Effective yield band after the stability limit (T_limit/8 %/deg or
-	 *  manual T_limit/Kp) has been applied. */
+	/** Effective yield band after the stability limit (T_limit/AUTO_KP_MAX
+	 *  or manual T_limit/Kp) has been applied. */
 	float getEffectiveYieldBandDeg(void) const { return effectiveYieldBandDeg; }
 	/** Update the electrical pole count after a runtime full-steps change. */
 	void setFullSteps(uint16_t fullSteps);
@@ -82,6 +85,8 @@ class TorqueController
 	void freewheel(void);
 	/** Re-enable the driver outputs with zero current. */
 	void enableOutputs(void);
+	/** Re-enable from a fresh tracking reference (clears any pending resume preload). */
+	void enableOutputsFresh(void);
 	bool isOutputsEnabled(void) const { return outputsEnabled; }
 
 	// Calibration
@@ -127,7 +132,25 @@ class TorqueController
 	uint16_t getRawAbsolute(void) const { return lastRawAbs; }
 	float getElectricalAngleDeg(void) const;
 	uint8_t getIRUN(void) const { return irunMaxForRated; }
+	/** Electrical calibration failure reason (0 = OK, 1 encoder read,
+	 *  2 equilibria on the same side, 3 moved less than 0.2 full step,
+	 *  4 asymmetric +/-90 degree response). */
 	uint8_t getCalibrationFault(void) const { return calibrationFault; }
+	/** Raw encoder reading at the 0 degree electrical alignment vector
+	 *  (15-bit encoder counts). */
+	int32_t getCalibrationR0(void) const { return calR0; }
+	/** Raw encoder reading at the +90 degree electrical alignment vector
+	 *  (15-bit encoder counts). */
+	int32_t getCalibrationRp(void) const { return calRp; }
+	/** Raw encoder reading at the -90 degree electrical alignment vector
+	 *  (15-bit encoder counts). */
+	int32_t getCalibrationRn(void) const { return calRn; }
+	/** Unwrapped signed delta from R0 to Rp used by the last calibration
+	 *  check (15-bit encoder counts). */
+	int32_t getCalibrationDp(void) const { return calDp; }
+	/** Unwrapped signed delta from R0 to Rn used by the last calibration
+	 *  check (15-bit encoder counts). */
+	int32_t getCalibrationDn(void) const { return calDn; }
 	bool isOvertempWarning(void) const { return otpwActive; }
 	bool isThermalDerated(void) const { return otpwActive; }
 	uint32_t getLoopTimeUs(void) const { return loopTimeUs; }
@@ -180,6 +203,14 @@ class TorqueController
 	// State
 	volatile bool running = false;
 	volatile bool outputsEnabled = false;
+	// Set by resume() when the torque path has been re-established but outputs
+	// are still disabled. enableOutputs() must then preserve that tracking
+	// instead of re-zeroing the coordinate frame after a position preload.
+	bool resumeTrackingValid = false;
+	// True once a tracking reference (mechCounts/zeroCounts) has been set.
+	// A later fresh enable can then integrate the encoder delta while outputs
+	// were off instead of re-zeroing the coordinate frame.
+	bool trackingInitialized = false;
 	volatile bool initialized = false;
 	volatile int8_t electroSign = 1;
 	int32_t polePeriods = 50;
@@ -195,6 +226,11 @@ class TorqueController
 	volatile uint32_t overrunCount = 0;
 	uint32_t lastEntryCycle = 0;
 	uint8_t calibrationFault = 0;
+	int32_t calR0 = -1;
+	int32_t calRp = -1;
+	int32_t calRn = -1;
+	int32_t calDp = 0;
+	int32_t calDn = 0;
 
 	// Outputs
 	volatile float torqueCmdPct = 0.0f; // net commanded shaft torque
@@ -222,7 +258,7 @@ class TorqueController
 	volatile float refVelDegS = 0.0f;
 	volatile bool immediateRef = false;
 	volatile float posVelDegS = 0.0f;
-	/** Alpha-beta position/velocity observer state (deg, deg/s). */
+	/** Low-noise alpha-beta position/velocity observer state (deg, deg/s). */
 	float posHatDeg = 0.0f;
 	uint8_t posHatInit = 0;
 	volatile float integralPct = 0.0f;

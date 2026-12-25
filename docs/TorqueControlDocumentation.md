@@ -45,8 +45,7 @@ schematic) or lower the sense resistors to ~0.082 Ohm.
 ## Timing
 
 - Fast loop: TIM4 at **5 kHz** (200 us period). The position/torque policy and
-  telemetry run in the same interrupt (default `TORQUE_SLOW_DIV = 1`), measured
-  worst-case loop time on the bench ~160 us.
+  telemetry run in the same interrupt (default `TORQUE_SLOW_DIV = 1`).
 - `getLoopTimeUs()` / `getMaxLoopTimeUs()` report the execution time;
   `getLoopOverrunCount()` counts ticks that arrived later than 1.5 periods
   (missed 5 kHz updates, e.g. higher-priority ISR activity or flash operations).
@@ -64,18 +63,21 @@ outside |e| >  y_eff :  T = sign(e) * T_limit
 
 - `T_limit = min(compliance limit, global torque limit)` is a **strict cap**.
 - `Kp = T_limit / y_eff` (default). Automatic stiffness is capped at
-  `8 %/deg`; if the configured yield band would make it stiffer, the effective
-  band widens to `y_eff = T_limit / 8 %/deg`, so the plateau still starts at
+  `4.5 %/deg`; if the configured yield band would make it stiffer, the effective
+  band widens to `y_eff = T_limit / 4.5 %/deg`, so the plateau still starts at
   exactly `T_limit`. Manual `setPositionGains(kp, kd, ki)` uses
   `y_eff = T_limit / kp` (minimum 0.02 deg). Read the effective band with
   `getEffectiveYieldBandDeg()`; `getYieldBandDeg()` returns the configured value.
-- Velocity comes from an alpha-beta observer (0.2/0.02 at 5 kHz).
-- **Quiet hold band:** once `|error| <= enterDeg` **and** `|velocity|` is below
+  The cap keeps the automatic spring stable on low-inertia rotors by limiting
+  the small-signal stiffness while preserving the configured torque limit.
+- Velocity comes from a low-noise alpha-beta observer (0.2/0.02 at 5 kHz).
+- Response presets 1..5 keep Kd = 0. Manual `setPositionGains()` overrides
+  Kp, Kd and Ki.
+- **Quiet hold band:** once `|error| <= enterDeg` and `|velocity|` is below
   the enter speed (`setHoldBandSpeed()`, default 5 deg/s enter / 10 deg/s exit),
   the drive and integrator are set to zero. They stay off until `|error| >
-  exitDeg` **or** `|velocity| > exit speed`. This avoids drive dither at
-  standstill without switching torque off while the shaft is moving through the
-  target.
+  exitDeg` or `|velocity| > exit speed`. Calibration sets the default band to
+  0.18 full step enter / 0.27 full step exit.
 - Integral is conditional: only outside the hold band, with `|velocity| < 5 deg/s`
   and with spring headroom; capped at 15 % rated torque and bled/frozen on the
   plateau. `setResponse(1..5)` selects Ki = 2/3.5/5/6.5/8 %/(deg*s).
@@ -114,8 +116,27 @@ outside |e| >  y_eff :  T = sign(e) * T_limit
   opposite sides with comparable magnitude, otherwise TORQUE mode refuses to
   start (`isTorqueReady()` false, `getTorqueFault() == 1`). The reason code is
   available from `getElectricalCalibrationFault()` (0 = OK, 1 encoder read,
-  2 sign test, 3 minimum move, 4 asymmetry). The alignment current is 40 % of
-  the motor rated current mapped through the real current scale.
+  2 equilibria on the same side, 3 moved less than 0.2 full step, 4 asymmetry).
+  The alignment current is 40 % of the motor rated current mapped through the
+  real current scale.
+  - The +90 to -90 transition is applied in 45 degree electrical steps through
+    +45, 0 and -45 (quasi-static ramp), because a direct 180 degree jump leaves
+    the rotor equidistant between the backward (-1 full step) and forward
+    (+3 full steps) equilibria; the forward branch physically walks the shaft
+    by one electrical cycle and used to trigger fault 2. As a fallback, each
+    measured delta is unwrapped modulo the electrical period to the branch
+    nearest either signed one-full-step equilibrium (+1 or -1 full step,
+    depending on motor phase / encoder orientation). Both `dp` and `dn` are
+    unwrapped the same way; a reading that stayed on the same side still fails
+    the sign test. The movement check runs before the sign check so a stuck
+    rotor reports fault 3 rather than being mislabelled as fault 2.
+  - Positive torque is scaled by `electroSign` so it always increases the
+    encoder angle; without that a board calibrated with `electroSign = -1`
+    would drive its position loop with positive feedback.
+  - Raw readings and the unwrapped deltas used by the check are available on
+    the torque controller: `getCalibrationR0()`, `getCalibrationRp()`,
+    `getCalibrationRn()`, `getCalibrationDp()`, `getCalibrationDn()` (15-bit
+    encoder counts).
 - **Encoder linearization** (`calibrateEncoder()`): NORMAL/DROPIN modes only
   (refused in TORQUE). Runs a bidirectional constant-speed sweep over two
   revolutions per direction, bins the raw encoder error over 512 bins **indexed
@@ -191,19 +212,20 @@ Removed in the review cleanup: `setMinCurrent()`,
 
 See `docs/ModbusUtilitiesDocumentation.md` for the Modbus register map.
 
-### Modbus / ESPHome compliant-position example
+### Modbus compliant-position example
 
 `examples/03_Applications/ModbusSlaveCompliantPosition` runs `setup(TORQUE, 200)`
 and exposes the compliant-position profile over Modbus RTU at 500000 baud for the
-uStepper WiFi Shield ESPHome integration (`ustepper.yaml`):
+uStepper S32 WiFi Shield unified firmware (browser GUI, Home Assistant
+integration and RS485 gateway):
 
-- Loop Mode 2 (default, Compliant) + Operation Mode 0 (default, Absolute Angle):
+- Loop Mode 2 (Compliant) + Operation Mode 0 (Absolute Angle):
   target angle registers 8/9 are the compliant position reference (`setPosition`).
 - Loop Mode 3 (Direct Torque): direct torque command registers 47/48
   (`setTorque`); Operation Mode 17 is ignored in this loop mode.
 - Loop Mode 1 (Closed loop) / 0 (Open loop): standard motion modes 0..3. The
   sketch is TORQUE-calibrated at boot, so all four loop modes can be switched at
-  runtime from Modbus/ESPHome. The open/closed-loop direction comes from the
+  runtime from Modbus. The open/closed-loop direction comes from the
   electrical calibration sign (no mechanical probe); the angle coordinate is
   re-aligned to the torque position reference on each switch, including after
   `zeroPosition()`.
@@ -212,24 +234,31 @@ uStepper WiFi Shield ESPHome integration (`ustepper.yaml`):
 - Registers 30..51 configure compliance torque limit, global torque limit,
   yield band, response preset, manual position gains, quiet hold band, direct
   torque command, outputs enable and one-shot zero-position / clear-fault
-  commands. Register 23 is the one-shot compliant stop/hold command and Brake
-  Mode register 16 value 3 performs the same compliant stop/hold
-  (`setBrakeMode(COMPLIANTBRAKE)`); Brake Mode 0 freewheels in TORQUE mode.
+  commands. Register 23 is Stop and applies the selected Brake mode. Brake
+  Mode 16 value 3 is Compliant stop (`setBrakeMode(COMPLIANTBRAKE)`), value 0
+  is Freewheel, and values 1/2 (Cool brake/Hard brake) are not available in
+  Compliant or Direct torque. Hard brake uses the Run current in driver modes.
+  Registers 80..87 add non-blocking StallGuard homing.
 - Default max velocity is 500 RPM and max acceleration 100 rev/s² (set in the
-  example; also the defaults shown in ESPHome).
+  example).
 - Registers 52..69 report torque position, torque command, coil current,
   full-scale current, effective yield band, target error, velocity, status
-  bits, faults and loop overruns.
-The ESPHome integration hides the manual gain registers 37/39/41; they
+  bits, faults, loop overruns and calibration fault.
+- Registers 70..127 (profile version 2) add capability discovery, live stream,
+  buffered trajectory playback, local inputs and non-blocking StallGuard
+  homing; see `docs/ModbusUtilitiesDocumentation.md`.
+- The example boots freewheeled with response preset 2 (Gentle) and 20 %
+  compliance torque. Select Compliant or Direct torque to enable the torque
+  outputs.
+The shield GUI hides the manual gain registers 37/39/41; they
 remain available on the Modbus register map for advanced tuning.
 Keep the shaft free and stationary during reset so the boot electrical-angle
 calibration succeeds; if it fails the sketch keeps answering Modbus and the
 actual failure reason is visible in status register 66 bit0 and calibration
-fault register 69 (1 encoder read, 2 did not settle on opposite sides, 3 did not
-move enough, 4 asymmetric). On a back-to-back coupled rig the combined detent
-and friction of the second motor can exceed the 40 % calibration torque at
-some shaft angles (reason 2/3); free the second motor or rotate the shaft a
-little and reset.
+fault register 69 (1 encoder read, 2 equilibria on the same side, 3 moved less
+than 0.2 full step, 4 asymmetric +/-90 degree response). If the shaft is coupled
+to a load whose detent and friction exceed the 40 % calibration torque at some
+angles (reason 2/3), free the load or rotate the shaft slightly and reset.
 
 ## Build and upload
 
