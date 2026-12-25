@@ -45,8 +45,7 @@ schematic) or lower the sense resistors to ~0.082 Ohm.
 ## Timing
 
 - Fast loop: TIM4 at **5 kHz** (200 us period). The position/torque policy and
-  telemetry run in the same interrupt (default `TORQUE_SLOW_DIV = 1`), measured
-  worst-case loop time on the bench ~160 us.
+  telemetry run in the same interrupt (default `TORQUE_SLOW_DIV = 1`).
 - `getLoopTimeUs()` / `getMaxLoopTimeUs()` report the execution time;
   `getLoopOverrunCount()` counts ticks that arrived later than 1.5 periods
   (missed 5 kHz updates, e.g. higher-priority ISR activity or flash operations).
@@ -69,9 +68,8 @@ outside |e| >  y_eff :  T = sign(e) * T_limit
   exactly `T_limit`. Manual `setPositionGains(kp, kd, ki)` uses
   `y_eff = T_limit / kp` (minimum 0.02 deg). Read the effective band with
   `getEffectiveYieldBandDeg()`; `getYieldBandDeg()` returns the configured value.
-  The cap was reduced from 8 %/deg after bench measurements: on the unloaded
-  S32 the ~100 Hz rotor resonance is essentially undamped there, and 8 %/deg
-  produced a sustained +/-1 deg limit cycle around the target.
+  The cap keeps the automatic spring stable on low-inertia rotors by limiting
+  the small-signal stiffness while preserving the configured torque limit.
 - Velocity comes from a low-noise alpha-beta observer (0.2/0.02 at 5 kHz).
 - Response presets 1..5 keep Kd = 0. Manual `setPositionGains()` overrides
   Kp, Kd and Ki.
@@ -258,10 +256,9 @@ Keep the shaft free and stationary during reset so the boot electrical-angle
 calibration succeeds; if it fails the sketch keeps answering Modbus and the
 actual failure reason is visible in status register 66 bit0 and calibration
 fault register 69 (1 encoder read, 2 equilibria on the same side, 3 moved less
-than 0.2 full step, 4 asymmetric +/-90 degree response). On a back-to-back
-coupled rig the combined detent and friction of the second motor can exceed
-the 40 % calibration torque at some shaft angles (reason 2/3); free the second
-motor or rotate the shaft a little and reset.
+than 0.2 full step, 4 asymmetric +/-90 degree response). If the shaft is coupled
+to a load whose detent and friction exceed the 40 % calibration torque at some
+angles (reason 2/3), free the load or rotate the shaft slightly and reset.
 
 ## Build and upload
 

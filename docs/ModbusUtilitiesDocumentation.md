@@ -196,10 +196,6 @@ register 22 reverts to 0/1.
   `ModbusMaster` library (500000 baud)
 - The uStepper S32 WiFi Shield unified firmware uses this profile directly for
   its browser GUI, RS485 gateway and custom Home Assistant integration.
-- `tools/usb_modbus_bench` — bench-only copy of the compliant slave that exposes
-  the same Modbus profile on USB CDC (COM4 at 115200 baud) instead of Serial2.
-  It is used by `tools/bench/test_s32_profile.py` in the WiFi shield repository
-  and is not a production sketch.
 
 ## Extended profile (version 2), registers 70-127
 

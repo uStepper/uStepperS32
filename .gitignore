@@ -20,8 +20,9 @@ docs/*
 !docs/uStepper*
 !docs/ModbusUtilitiesDocumentation.md
 build_*/
-!docs/TORQUE_CONTROL.md
+!docs/TorqueControlDocumentation.md
 
-# Internal developer documents (not published)
+# Internal developer documents and tooling (not published)
 docs/CODE_REVIEW.md
 docs/WORK_SUMMARY.md
+tools/

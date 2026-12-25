@@ -596,11 +596,9 @@ void TorqueController::slowLoop(void)
 		float y = yieldBandDeg;
 		if (y < 0.001f)
 			y = 0.001f;
-		// Automatic stiffness is limited to AUTO_KP_MAX. Above ~4.5 %/deg the
-		// unloaded rotor's ~100 Hz mechanical resonance is essentially undamped
-		// (the old 8 %/deg cap produced a sustained +/-1 deg limit cycle on the
-		// bench unit). Higher torque limits widen the effective yield band so
-		// the plateau still starts at exactly tlim.
+		// Automatic stiffness is limited to AUTO_KP_MAX to keep the spring
+		// stable on low-inertia rotors. Higher torque limits widen the effective
+		// yield band so the plateau still starts at exactly tlim.
 		if (!useManualKp)
 		{
 			float yMin = tlim / AUTO_KP_MAX;
@@ -960,8 +958,7 @@ bool TorqueController::calibrateCogging(void)
 
 	// Slow self-driven forward/reverse sweeps. The signed average of the
 	// commanded torque at the same absolute angle cancels Coulomb friction
-	// and leaves the angle-periodic load torque. This is a fallback for an
-	// uncoupled motor; the rig calibration uses the coupling torque sensor.
+	// and leaves the angle-periodic load torque.
 	float startPos = getPositionDeg();
 	const float sweepDeg = 720.0f;
 	const float rateDegS = 30.0f;

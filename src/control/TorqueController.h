@@ -50,7 +50,7 @@ class TorqueController
 	void setTorqueLimit(float percent);
 	void setComplianceTorque(float percent);
 	void setPositionDeg(float degrees);
-	/** Immediate reference update used by rig/calibration sweeps (no trajectory ramp). */
+	/** Immediate reference update used by calibration sweeps (no trajectory ramp). */
 	void setPositionImmediate(float degrees);
 	void setPositionGains(float kp, float kd, float ki);
 	void setResponse(uint8_t level);

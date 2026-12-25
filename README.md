@@ -34,8 +34,9 @@ search and a dark mode.
 | Fix an upload, calibration or Modbus problem | [Troubleshooting](https://ustepper.com/docs/usteppers32/html/troubleshooting.html) |
 | See what changed in a release | [Release notes](https://ustepper.com/docs/usteppers32/html/releases.html) |
 
-The former `docs/TORQUE_CONTROL.md` and `docs/ModbusUtilitiesDocumentation.md`
-now live in the manual as [Torque controller in detail](https://ustepper.com/docs/usteppers32/html/reference/torque-control.html)
+The detailed references [`docs/TorqueControlDocumentation.md`](docs/TorqueControlDocumentation.md)
+and [`docs/ModbusUtilitiesDocumentation.md`](docs/ModbusUtilitiesDocumentation.md)
+are also published in the manual as [Torque controller in detail](https://ustepper.com/docs/usteppers32/html/reference/torque-control.html)
 and [Modbus register map](https://ustepper.com/docs/usteppers32/html/reference/modbus-registers.html).
 The manual is generated from the library headers and example sketches.
 

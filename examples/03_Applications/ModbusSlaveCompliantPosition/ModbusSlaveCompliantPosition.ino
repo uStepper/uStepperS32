@@ -33,7 +33,7 @@
  * status messages and the touchless HID bootloader upload.
  *
  * Documentation:
- *   docs/ModbusUtilitiesDocumentation.md, docs/TORQUE_CONTROL.md
+ *   docs/ModbusUtilitiesDocumentation.md, docs/TorqueControlDocumentation.md
  */
 
 #include <UstepperS32.h>
