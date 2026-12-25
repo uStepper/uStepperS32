@@ -38,7 +38,8 @@ class UstepperS32;
 #define TORQUE 3	   /**< Value defining encoder-based torque/servo control mode*/
 #define PID CLOSEDLOOP /**< Value defining PID mode for normal library functions. only here for backwards compatibility*/
 
-// Unified loop modes exposed through Modbus register 22 / ESPHome
+// Unified loop modes exposed through Modbus register 22, the shield GUI
+// and the Home Assistant integration
 #define LOOP_OPEN 0          /**< Open-loop standard step/direction control (NORMAL) */
 #define LOOP_CLOSED 1        /**< Legacy closed-loop PID control (CLOSEDLOOP) */
 #define LOOP_COMPLIANT 2     /**< Torque-mode closed-loop compliant position control */
@@ -368,10 +369,10 @@ class UstepperS32
 	 *				HARDBRAKE 2 - This will make the motor brake by sending the full specified current through the coils. This will provide high holding torque, but will make the driver (and motor) dissipate power
 	 *				COMPLIANTBRAKE 3 - Calls stopCompliant(): stop and hold the current position with the compliant position loop (TORQUE-calibrated firmware; yields above compliance limit). In TORQUE mode FREEWHEELBRAKE releases the outputs; COOLBRAKE/HARDBRAKE remain standard-driver only.
 	 *
-	 * @param[in]   brakeCurrent (optional) -  if HARDBRAKE is use as mode, this argument can set the current to use for braking (0-100% of 2A).
-	 * 				If argument is not specified, the motor will brake with 25% of max current
+	 * @param[in]   brakeCurrent (optional) -  if HARDBRAKE is used as mode, this argument sets the current to use for braking (0-100% of the driver current scale).
+	 * 				If omitted or negative, the configured Run current is used so Hard brake matches Run current and follows Run current changes while selected.
 	*/
-	void setBrakeMode(uint8_t mode, float brakeCurrent = 25.0);
+	void setBrakeMode(uint8_t mode, float brakeCurrent = -1.0);
 
 	/**
 	 * @brief      	This method reenables the PID after being disabled.
@@ -484,7 +485,7 @@ class UstepperS32
 
 	/** Set the yield band in mechanical degrees (spring transition width).
 	 *  In automatic response mode the effective band is widened to
-	 *  max(configured, T_limit/8 %/deg) for loop stability; in manual gain mode
+	 *  max(configured, T_limit/4.5 %/deg) for loop stability; in manual gain mode
 	 *  it is max(T_limit/Kp, 0.02 deg). Use the torque controller's
 	 *  getEffectiveYieldBandDeg() to read the effective value. */
 	void setTorqueYieldBand(float degrees);
@@ -570,7 +571,8 @@ class UstepperS32
 	/** True while the driver reports an overtemperature pre-warning (torque derated). */
 	bool isOvertempWarning(void);
 	/** Reason code of the last electrical calibration attempt (0 = OK,
-	 *  1 encoder read, 2 sign test, 3 min move, 4 asymmetry). */
+	 *  1 encoder read, 2 equilibria ended on the same side, 3 moved less than
+	 *  0.2 full step, 4 asymmetric +/-90 degree response). */
 	uint8_t getElectricalCalibrationFault(void);
 	int16_t getMSCURACT_A(void);
 	int16_t getMSCURACT_B(void);
@@ -632,6 +634,8 @@ class UstepperS32
 	float maxAccelerationFPS2 = 2000.0f;
 	float maxDecelerationFPS2 = 2000.0f;
 	float positionThresholdDeg = 1.0f;
+	/** Hysteresis latch for TORQUE-mode POSITION_REACHED status. */
+	volatile bool torquePositionReachedLatch = false;
 
 	/** Encoder linearization table. */
 	EncoderCalibration encoderCalibration;

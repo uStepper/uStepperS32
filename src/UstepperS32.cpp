@@ -198,7 +198,22 @@ bool UstepperS32::getMotorState(uint8_t statusType)
 		switch (statusType)
 		{
 		case POSITION_REACHED:
-			return (err < this->positionThresholdDeg && vel < 1.0f) ? 0 : 1;
+			// Compliant hold can dither around the target. Latch "reached"
+			// with separate enter/exit thresholds so register 6/status do not
+			// chatter while the shaft is holding position.
+			if (this->torquePositionReachedLatch)
+			{
+				if (err > this->positionThresholdDeg * 2.5f || vel > 5.0f)
+					this->torquePositionReachedLatch = false;
+				else
+					return 0;
+			}
+			if (err < this->positionThresholdDeg && vel < 1.0f)
+			{
+				this->torquePositionReachedLatch = true;
+				return 0;
+			}
+			return 1;
 		case STANDSTILL:
 			return (vel < 1.0f) ? 0 : 1;
 		case VELOCITY_REACHED:
@@ -666,6 +681,11 @@ bool UstepperS32::isStalled(int8_t threshold)
 
 void UstepperS32::setBrakeMode(uint8_t mode, float brakeCurrent)
 {
+	if (brakeCurrent < 0.0f)
+	{
+		// Default Hard brake current is the configured Run current.
+		brakeCurrent = (float)this->driver.getCurrentCode() / 0.31f;
+	}
 	if (mode == COMPLIANTBRAKE)
 	{
 		this->stopCompliant();
@@ -740,6 +760,7 @@ bool UstepperS32::setLoopMode(uint8_t newLoopMode)
 	if (this->mode == DROPIN)
 		return false;
 
+	this->torquePositionReachedLatch = false;
 	if (newLoopMode == LOOP_OPEN || newLoopMode == LOOP_CLOSED)
 	{
 		uint8_t target = (newLoopMode == LOOP_CLOSED) ? CLOSEDLOOP : NORMAL;
@@ -749,6 +770,12 @@ bool UstepperS32::setLoopMode(uint8_t newLoopMode)
 			float torquePos = this->torque.getPositionDeg();
 			mainTimerPause();
 			this->torque.stop();
+			// The torque path does not use the step driver's standstill current.
+			// Restore the same safe 40 % run/hold defaults as setup(NORMAL)
+			// before re-initialising the driver so closed loop actually holds.
+			uint8_t defaultCurrent = (uint8_t)ceil(0.31 * 40.0);
+			this->driver.current = defaultCurrent;
+			this->driver.holdCurrent = defaultCurrent;
 			this->driver.init(this->microSteps);
 			// Keep the raw encoder angle convention used by torque mode so the
 			// open/closed-loop coordinate matches the torque position after a
@@ -910,6 +937,12 @@ bool UstepperS32::stopCompliant(void)
 			return false;
 		}
 		this->enableTorqueOutputs();
+		if (!this->torque.isOutputsEnabled())
+		{
+			// A latched protection fault refused the enable.
+			this->stop(HARD);
+			return false;
+		}
 	}
 	float hold = this->torque.getPositionDeg();
 	this->torque.setTorquePercent(0.0f); // leave velocity / direct-torque mode
@@ -923,6 +956,7 @@ void UstepperS32::stop(bool mode)
 	{
 		// Zero torque command (coils remain driven with zero current vector).
 		// Use freewheelTorque() to release the outputs.
+		this->torquePositionReachedLatch = false;
 		this->torque.setTorquePercent(0.0f);
 		return;
 	}
@@ -1101,6 +1135,7 @@ void UstepperS32::setCoggingScale(float scale)
 
 void UstepperS32::freewheelTorque(void)
 {
+	this->torquePositionReachedLatch = false;
 	if (this->torqueReady)
 		this->torque.freewheel();
 }
@@ -1108,7 +1143,7 @@ void UstepperS32::freewheelTorque(void)
 void UstepperS32::enableTorqueOutputs(void)
 {
 	if (this->torqueReady)
-		this->torque.enableOutputs();
+		this->torque.enableOutputsFresh();
 }
 
 void UstepperS32::setPosition(float degrees)
