@@ -2,6 +2,12 @@
 
 All notable changes to the uStepper S32 library, from the project README.
 
+## Unreleased
+
+- Fixed TORQUE electrical-angle calibration: +90 to -90 electrical now ramps in 45 degree steps instead of a 180 degree jump, deltas are unwrapped modulo the electrical period for either motor phase/encoder orientation, and the movement check runs before the sign test (stuck rotor reports fault 3, not fault 2); added calibration diagnostic getters
+- Fixed torque direction for boards calibrated with `electroSign = -1`: positive torque now always increases the encoder angle, preventing positive feedback in position mode
+- Reduced the automatic position stiffness cap from 8 to 4.5 %/deg so the effective yield band widens instead of exciting the undamped rotor resonance; automatic Kd remains 0
+
 ## Version 1.5.0
 
 - Added microstepping API `setMicrostepping()` / `getMicrostepping()` (1..256, default 256; mode-safe MRES handling across TORQUE/open/closed transitions); `setMaxAcceleration`/`setMaxDeceleration`/`setMaxVelocity` now clamp safely to TMC register limits and return `bool`, with applied-value getters; new Microstepping example and microstepping enabled in existing examples

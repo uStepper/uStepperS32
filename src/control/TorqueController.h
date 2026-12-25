@@ -61,22 +61,10 @@ class TorqueController
 	 *  deadbandDeg: zero-torque hold band around the reference;
 	 *  rampDeg: smooth ramp width outside the deadband. */
 	void setStictionComp(float percent, float deadbandDeg = 0.1f, float rampDeg = 0.2f);
-	/** Legacy quiet hold band (only when precision trim is disabled): once
-	 *  inside enterDeg and slower than the enter speed, drive is set to zero
-	 *  until |error| exceeds exitDeg or the exit speed. */
+	/** Quiet hold band: once inside enterDeg and slower than the enter speed,
+	 *  drive is set to zero until |error| exceeds exitDeg or the exit speed. */
 	void setHoldBand(float enterDeg, float exitDeg = -1.0f);
 	void setHoldBandSpeed(float enterDegPerSec, float exitDegPerSec);
-	/** Precision trim: replaces the zero-torque quiet-hold relay with small
-	 *  closed-loop creep pulses near a settled reference. Torque stays
-	 *  continuous (spring + damping) and the pulse bias is bounded. */
-	void setTrimEnabled(bool enable);
-	bool isTrimEnabled(void) const { return trimEnabled; }
-	void setTrimParams(float deadbandDeg, float exitDeg, float enterDeg,
-					   float rampPctPerSec, float maxPct);
-	uint8_t getTrimState(void) const { return trimState; }
-	float getTrimBiasPct(void) const { return trimBiasPct; }
-	float getDampingVelocityDegPerSec(void) const { return dampVelDegS; }
-	uint16_t getTrimPulseCount(void) const { return trimPulseCount; }
 	/** Largest small-signal stiffness used by the automatic response presets
 	 *  (percent rated torque per mechanical degree). */
 	static constexpr float AUTO_KP_MAX = 4.5f;
@@ -124,10 +112,6 @@ class TorqueController
 	float getPositionKd(void) const { return kdPos; }
 	float getPositionKi(void) const { return kiPos; }
 	uint8_t getResponseLevel(void) const { return responseLevel; }
-	/** Diagnostic accessors for the quiet-hold/integral state. */
-	bool isHoldLatched(void) const { return holdLatched; }
-	float getIntegralPct(void) const { return integralPct; }
-	float getRefAngleDeg(void) const { return refAngleDeg; }
 	/** Electrical calibration sign (+1/-1) relating raw encoder angle to electrical angle. */
 	int8_t getElectroSign(void) const { return electroSign; }
 	float getActuatorTorquePercent(void) const { return actTorquePct; }
@@ -147,8 +131,8 @@ class TorqueController
 	float getElectricalAngleDeg(void) const;
 	uint8_t getIRUN(void) const { return irunMaxForRated; }
 	uint8_t getCalibrationFault(void) const { return calibrationFault; }
-	/** Raw encoder readings (0, +90, -90 electrical) and signed deltas from
-	 *  the last electrical calibration attempt, in 15-bit encoder counts. */
+	/** Raw encoder readings (0, +90, -90 electrical) and the unwrapped signed
+	 *  deltas used by the last calibration check, in 15-bit encoder counts. */
 	int32_t getCalibrationR0(void) const { return calR0; }
 	int32_t getCalibrationRp(void) const { return calRp; }
 	int32_t getCalibrationRn(void) const { return calRn; }
@@ -196,18 +180,6 @@ class TorqueController
 	volatile float holdExitVelDegS = 10.0f;
 	volatile bool holdLatched = false;
 	volatile bool useManualKp = false;
-	volatile bool trimEnabled = true;
-	// Precision trim configuration / state.
-	float trimDeadbandDeg = 0.012f;      // ~1 encoder count at 15 bit
-	float trimExitDeg = 0.022f;          // ~2 counts: restart only beyond this
-	float trimEnterDeg = 1.0f;           // active window around a settled target
-	float trimRampPctPerSec = 1.0f;      // minimum creep bias ramp rate (%/s)
-	float trimMaxPct = 15.0f;            // trim bias ceiling (% rated torque)
-	float trimMoveVelDegS = 10.0f;       // moving threshold (low-noise observer)
-	float trimBleedPctPerSec = 20.0f;    // bias bleed while moving / outside trim
-	volatile float trimBiasPct = 0.0f;   // adaptive creep / friction bias
-	volatile uint8_t trimState = 0;      // 0 idle/hold, 1 creeping
-	volatile uint16_t trimPulseCount = 0;
 	volatile bool velocityMode = false;
 	volatile float targetVelDegS = 0.0f;
 	uint8_t responseLevel = 0;
@@ -268,11 +240,6 @@ class TorqueController
 	/** Low-noise alpha-beta position/velocity observer state (deg, deg/s). */
 	float posHatDeg = 0.0f;
 	uint8_t posHatInit = 0;
-	/** Wide-bandwidth alpha-beta observer used only for active damping. The
-	 *  low-noise observer (~112 Hz) lags ~70 deg at the ~80 Hz mechanical
-	 *  resonance, which turns derivative feedback into extra stiffness. */
-	float dampPosHatDeg = 0.0f;
-	float dampVelDegS = 0.0f;
 	volatile float integralPct = 0.0f;
 
 	// Detent table over one mechanical revolution
@@ -282,7 +249,6 @@ class TorqueController
 
 	// Helpers
 	static int32_t wrapDelta15(int32_t d);
-	void resetTrimPulse(bool resetBreakaway);
 	void resetTrackingFromEncoder(void);
 	void applyZeroCurrentsAndDisable(void);
 	void tripOutputs(uint8_t bit);

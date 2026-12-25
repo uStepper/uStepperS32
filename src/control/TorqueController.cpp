@@ -20,14 +20,6 @@ int32_t TorqueController::wrapDelta15(int32_t d)
 	return d;
 }
 
-void TorqueController::resetTrimPulse(bool resetBreakaway)
-{
-	trimBiasPct = 0.0f;
-	trimState = 0;
-	if (resetBreakaway)
-		trimPulseCount = 0;
-}
-
 void TorqueController::init(UstepperS32 *p)
 {
 	parent = p;
@@ -120,11 +112,8 @@ void TorqueController::resetTrackingFromEncoder(void)
 	posVelDegS = 0.0f;
 	posHatDeg = 0.0f;
 	posHatInit = 1;
-	dampPosHatDeg = 0.0f;
-	dampVelDegS = 0.0f;
 	integralPct = 0.0f;
 	holdLatched = false;
-	resetTrimPulse(true);
 }
 
 void TorqueController::start(void)
@@ -314,7 +303,11 @@ void TorqueController::setDirectVectorCurrents(float torquePct, uint16_t rawAbs)
 				   elecOffsetRad;
 	float s = sinf(thetaE);
 	float c = cosf(thetaE);
-	float amp = torquePct * ampPerPercent; // 1 % rated torque -> ampPerPercent (clamped to +/-255)
+	// Positive torque must increase the encoder angle on both encoder/phase
+	// orientations. thetaE follows electroSign, so without this factor a board
+	// calibrated with electroSign=-1 responded to positive torque by moving in
+	// the negative direction (positive feedback in every position loop).
+	float amp = torquePct * (float)electroSign * ampPerPercent; // 1 % -> ampPerPercent (clamped +/-255)
 	int32_t a = (int32_t)lroundf(-amp * s);
 	int32_t b = (int32_t)lroundf(amp * c);
 	if (a > 255)
@@ -425,8 +418,6 @@ void TorqueController::slowLoop(void)
 	{
 		posHatDeg = pos;
 		posVelDegS = 0.0f;
-		dampPosHatDeg = pos;
-		dampVelDegS = 0.0f;
 		posHatInit = 1;
 	}
 	else
@@ -435,13 +426,6 @@ void TorqueController::slowLoop(void)
 		float residual = pos - posHatDeg;
 		posHatDeg += 0.2f * residual;
 		posVelDegS += 0.02f * residual / dt;
-
-		// Wide-bandwidth observer for derivative feedback. At 5 kHz,
-		// alpha=0.8 / beta=0.2 gives ~356 Hz natural frequency (zeta ~0.89).
-		dampPosHatDeg += dampVelDegS * dt;
-		float dampResidual = pos - dampPosHatDeg;
-		dampPosHatDeg += 0.8f * dampResidual;
-		dampVelDegS += 0.2f * dampResidual / dt;
 	}
 
 	// Runaway supervision. In position mode the shaft may legitimately be
@@ -592,94 +576,17 @@ void TorqueController::slowLoop(void)
 			float ae = fabsf(err);
 			float absVel = fabsf(posVelDegS);
 			bool velocityMoving = velocityMode && targetVelDegS != 0.0f;
-
-			if (trimEnabled)
+			// Quiet hold: when the shaft is inside the hold band with only
+			// little velocity, remove drive and integrator entirely until the
+			// error leaves the exit band.
+			if (!velocityMoving && !holdLatched && ae <= holdEnterDeg && absVel < holdEnterVelDegS)
 			{
-				// Precision trim replaces the zero-torque quiet-hold relay.
-				// The spring/damping torque below stays continuous. A bounded
-				// bias is an adaptive friction trim: it ramps slowly while the
-				// shaft is stuck outside the deadband, then bleeds away while
-				// the shaft is moving instead of charging to breakaway and
-				// releasing all at once. Inside the deadband it is held (so a
-				// detent does not have to be fought with a periodic relay).
-				holdLatched = false;
-				bool targetSettled = !velocityMode && !immediateRef &&
-									 fabsf(targetAngleDeg - refAngleDeg) < 0.002f &&
-									 fabsf(refVelDegS) < 0.05f;
-				float dir = (err > 0.0f) ? 1.0f : -1.0f;
-				float biasCap = trimMaxPct;
-				if (tlim < biasCap)
-					biasCap = tlim;
-				auto bleedBias = [this, dt](float ratePctPerSec)
-				{
-					float step = ratePctPerSec * dt;
-					if (trimBiasPct > step)
-						trimBiasPct -= step;
-					else if (trimBiasPct < -step)
-						trimBiasPct += step;
-					else
-						trimBiasPct = 0.0f;
-				};
-
-				if (!targetSettled || ae > trimEnterDeg)
-				{
-					bleedBias(trimBleedPctPerSec);
-					trimState = 0;
-				}
-				else
-				{
-					bool moving = absVel > trimMoveVelDegS;
-					if (ae <= trimExitDeg)
-					{
-						// Hold the learned bias inside the deadband (hysteresis
-						// band); only bleed if the shaft is actually moving.
-						if (moving)
-							bleedBias(trimBleedPctPerSec);
-						trimState = 0;
-					}
-					else if (trimBiasPct * dir < 0.0f)
-					{
-						// Bias points the wrong way (overshoot): unwind quickly.
-						bleedBias(trimBleedPctPerSec * (moving ? 4.0f : 2.0f));
-						trimState = 1;
-					}
-					else if (!moving)
-					{
-						if (trimBiasPct == 0.0f)
-							trimPulseCount++;
-						float rate = trimRampPctPerSec + kiPos * ae;
-						trimBiasPct += dir * rate * dt;
-						if (trimBiasPct > biasCap)
-							trimBiasPct = biasCap;
-						else if (trimBiasPct < -biasCap)
-							trimBiasPct = -biasCap;
-						trimState = 1;
-					}
-					else
-					{
-						// Moving: stop charging and bleed the bias so kinetic
-						// friction does not carry the shaft through the target.
-						float bleedRate = trimBleedPctPerSec;
-						if (absVel > 20.0f)
-							bleedRate *= 4.0f;
-						bleedBias(bleedRate);
-						trimState = 1;
-					}
-				}
+				holdLatched = true;
+				integralPct = 0.0f;
 			}
-			else
+			else if (holdLatched && (ae > holdExitDeg || absVel > holdExitVelDegS))
 			{
-				// Legacy quiet hold: zero drive inside enterDeg/enter speed until
-				// the error or speed leaves the exit thresholds.
-				if (!velocityMoving && !holdLatched && ae <= holdEnterDeg && absVel < holdEnterVelDegS)
-				{
-					holdLatched = true;
-					integralPct = 0.0f;
-				}
-				else if (holdLatched && (ae > holdExitDeg || absVel > holdExitVelDegS))
-				{
-					holdLatched = false;
-				}
+				holdLatched = false;
 			}
 
 			if (holdLatched)
@@ -709,11 +616,8 @@ void TorqueController::slowLoop(void)
 				}
 
 				// Conditional integration: only while clearly outside the quiet
-				// hold band, below 5 deg/s, and with spring headroom. With trim
-				// enabled the slow creep pulse is the only trim inside
-				// trimEnterDeg, so the old integrator is bled out there.
-				bool integratorAllowed = !trimEnabled || ae > trimEnterDeg;
-				if (kiPos > 0.0001f && integratorAllowed && ae > holdEnterDeg &&
+				// hold band, below 5 deg/s, and with spring headroom.
+				if (kiPos > 0.0001f && ae > holdEnterDeg &&
 					fabsf(spring) < tlim * 0.90f && fabsf(posVelDegS) < 5.0f)
 				{
 					integralPct += kiPos * err * dt;
@@ -722,10 +626,8 @@ void TorqueController::slowLoop(void)
 					else if (integralPct < -integralLimitPct)
 						integralPct = -integralLimitPct;
 				}
-				if (trimEnabled && ae <= trimEnterDeg)
-					integralPct *= 0.999f;
-				float damp = kdPos * dampVelDegS;
-				netTorque = spring + fric - damp + integralPct + trimBiasPct;
+				float damp = kdPos * posVelDegS;
+				netTorque = spring + fric - damp + integralPct;
 				if (netTorque > tlim)
 					netTorque = tlim;
 				else if (netTorque < -tlim)
@@ -877,6 +779,8 @@ bool TorqueController::calibrateElectricalOffset(void)
 	int32_t dpRaw = wrapDelta15(rp - r0);
 	int32_t dnRaw = wrapDelta15(rn - r0);
 	int32_t fullSteps = (parent->fullSteps > 0) ? (int32_t)parent->fullSteps : 200;
+	if (fullSteps < 4)
+		fullSteps = 200;
 	int32_t expectedPolePeriods = fullSteps / 4;
 	if (expectedPolePeriods < 1)
 		expectedPolePeriods = 50;
@@ -885,30 +789,39 @@ bool TorqueController::calibrateElectricalOffset(void)
 	// reach the same electrical equilibrium two full steps backward OR two full
 	// steps forward (+3 full steps from the 0 equilibrium). The latter used to
 	// fail the sign test even though the commutation angle is identical modulo
-	// one electrical cycle. Unwrap both measured deltas to the branch nearest
-	// their expected +/- one-full-step equilibrium.
+	// one electrical cycle. Unwrap each measured delta to the branch nearest
+	// either signed one-full-step equilibrium (+/- full step, depending on
+	// motor phase / encoder orientation). Do NOT force dn to the opposite sign:
+	// a reading that genuinely stayed on the same side must still fail fault 2.
 	int32_t elecPeriodCounts = 32768 / expectedPolePeriods;
 	int32_t fullStepCounts = 32768 / fullSteps;
-	auto unwrapToExpected = [elecPeriodCounts](int32_t d, int32_t expectedDelta) -> int32_t
+	if (elecPeriodCounts < 1)
+		elecPeriodCounts = 32768;
+	auto unwrapSymmetric = [elecPeriodCounts, fullStepCounts](int32_t d) -> int32_t
 	{
 		int32_t best = d;
-		int32_t bestErr = abs(d - expectedDelta);
-		for (int32_t k = -2; k <= 2; k++)
+		int32_t bestErr = 0x7FFFFFFF;
+		for (int32_t targetSign = -1; targetSign <= 1; targetSign += 2)
 		{
-			if (k == 0)
-				continue;
-			int32_t cand = d + k * elecPeriodCounts;
-			int32_t e = abs(cand - expectedDelta);
-			if (e < bestErr)
+			int32_t target = targetSign * fullStepCounts;
+			int32_t k0 = (int32_t)lroundf((float)(target - d) / (float)elecPeriodCounts);
+			for (int32_t k = k0 - 1; k <= k0 + 1; k++)
 			{
-				best = cand;
-				bestErr = e;
+				int32_t cand = d + k * elecPeriodCounts;
+				int32_t e = abs(cand - target);
+				if (e < bestErr)
+				{
+					best = cand;
+					bestErr = e;
+				}
 			}
 		}
 		return best;
 	};
-	int32_t dp = unwrapToExpected(dpRaw, fullStepCounts);
-	int32_t dn = unwrapToExpected(dnRaw, -fullStepCounts);
+	int32_t dp = unwrapSymmetric(dpRaw);
+	int32_t dn = unwrapSymmetric(dnRaw);
+	calDp = dp;
+	calDn = dn;
 	int32_t expected = 32768 / fullSteps;
 	int32_t minMove = expected / 5; // 0.2 full step minimum
 	if (minMove < 8)
@@ -1116,7 +1029,6 @@ void TorqueController::setTorquePercent(float percent)
 	targetVelDegS = 0.0f;
 	immediateRef = false;
 	torqueSetPct = percent;
-	resetTrimPulse(true);
 }
 
 void TorqueController::setVelocityDegS(float degPerSec)
@@ -1139,7 +1051,6 @@ void TorqueController::setVelocityDegS(float degPerSec)
 		integralPct = 0.0f;
 		holdLatched = false;
 	}
-	resetTrimPulse(true);
 	targetVelDegS = degPerSec;
 }
 
@@ -1162,7 +1073,6 @@ void TorqueController::setComplianceTorque(float percent)
 	{
 		complianceLimitPct = percent;
 		integralPct = 0.0f; // bump-less limit changes: drop old trim
-		resetTrimPulse(false);
 	}
 }
 
@@ -1179,7 +1089,6 @@ void TorqueController::setPositionDeg(float degrees)
 	}
 	immediateRef = false;
 	holdLatched = false;
-	resetTrimPulse(true);
 	targetAngleDeg = degrees;
 }
 
@@ -1196,7 +1105,6 @@ void TorqueController::setPositionImmediate(float degrees)
 	}
 	immediateRef = true;
 	holdLatched = false;
-	resetTrimPulse(true);
 	targetAngleDeg = degrees;
 	refAngleDeg = degrees;
 	refVelDegS = 0.0f;
@@ -1218,11 +1126,9 @@ void TorqueController::setResponse(uint8_t level)
 	if (level > 5)
 		level = 5;
 
-	// Automatic stiffness (T_limit / yield band) with preset integral trim and
-	// a small wide-band derivative term. With AUTO_KP_MAX the rotor resonance
-	// is stable; the derivative term damps the residual approach overshoot.
+	// Automatic stiffness (T_limit / yield band) with preset integral trim.
 	static const float kiTable[5] = {2.0f, 3.5f, 5.0f, 6.5f, 8.0f};
-	static const float kdTable[5] = {0.012f, 0.012f, 0.012f, 0.012f, 0.012f};
+	static const float kdTable[5] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
 	useManualKp = false;
 	kiPos = kiTable[level - 1];
 	kdPos = kdTable[level - 1];
@@ -1280,38 +1186,6 @@ void TorqueController::setHoldBandSpeed(float enterDegPerSec, float exitDegPerSe
 	holdExitVelDegS = exitDegPerSec;
 }
 
-void TorqueController::setTrimEnabled(bool enable)
-{
-	trimEnabled = enable;
-	holdLatched = false;
-	resetTrimPulse(true);
-}
-
-void TorqueController::setTrimParams(float deadbandDeg, float exitDeg, float enterDeg,
-									 float rampPctPerSec, float maxPct)
-{
-	if (deadbandDeg < 0.0f)
-		deadbandDeg = 0.0f;
-	if (exitDeg < deadbandDeg)
-		exitDeg = deadbandDeg;
-	if (enterDeg < exitDeg)
-		enterDeg = exitDeg;
-	if (rampPctPerSec < 0.05f)
-		rampPctPerSec = 0.05f;
-	if (rampPctPerSec > 100.0f)
-		rampPctPerSec = 100.0f;
-	if (maxPct < 0.1f)
-		maxPct = 0.1f;
-	if (maxPct > 100.0f)
-		maxPct = 100.0f;
-	trimDeadbandDeg = deadbandDeg;
-	trimExitDeg = exitDeg;
-	trimEnterDeg = enterDeg;
-	trimRampPctPerSec = rampPctPerSec;
-	trimMaxPct = maxPct;
-	resetTrimPulse(false);
-}
-
 void TorqueController::zeroPosition(void)
 {
 	if (parent == nullptr)
@@ -1328,10 +1202,7 @@ void TorqueController::zeroPosition(void)
 	posVelDegS = 0.0f;
 	posHatDeg = 0.0f;
 	posHatInit = 1;
-	dampPosHatDeg = 0.0f;
-	dampVelDegS = 0.0f;
 	holdLatched = false;
-	resetTrimPulse(true);
 	interrupts();
 }
 

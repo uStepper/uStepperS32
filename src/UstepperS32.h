@@ -512,26 +512,12 @@ class UstepperS32
 	/** Continuous Coulomb friction feed-forward inside the yield band. */
 	void setStictionComp(float percent, float deadbandDeg = 0.1f, float rampDeg = 0.2f);
 
-	/** Legacy quiet hold band (used only when precision trim is disabled):
-	 *  zero drive inside enterDeg until |error| exceeds exitDeg. */
+	/** Quiet hold band: zero drive inside enterDeg until |error| exceeds exitDeg. */
 	void setHoldBand(float enterDeg, float exitDeg = -1.0f);
 
-	/** Speed gates of the legacy quiet hold band in deg/s (enter: latch only
-	 *  below, exit: unlatch above). Defaults: 5 deg/s enter, 10 deg/s exit. */
+	/** Speed gates of the quiet hold band in deg/s (enter: latch only below,
+	 *  exit: unlatch above). Defaults: 5 deg/s enter, 10 deg/s exit. */
 	void setHoldBandSpeed(float enterDegPerSec, float exitDegPerSec);
-
-	/** Enable/disable precision trim near a settled reference. Enabled by
-	 *  default: a bounded adaptive friction bias removes the last few encoder
-	 *  counts without the zero-torque quiet-hold relay. Disabling restores the
-	 *  legacy quiet-hold behaviour. */
-	void setPrecisionTrim(bool enable);
-	bool isPrecisionTrimEnabled(void) const { return torqueReady && torque.isTrimEnabled(); }
-
-	/** Tune precision trim: deadband and restart hysteresis (deg), active
-	 *  window around the reference (deg), minimum creep ramp (%/s) and bias
-	 *  ceiling (% rated torque). */
-	void setPrecisionTrimParams(float deadbandDeg, float exitDeg, float enterDeg,
-								float rampPctPerSec, float maxPct);
 
 	/** Run the cogging calibration routine (motor must be unloaded and in position mode). */
 	bool calibrateCogging(void);
