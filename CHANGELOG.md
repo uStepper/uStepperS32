@@ -24,6 +24,7 @@ All notable changes to the uStepper S32 library, from the project README.
 - Canonical mode names are used consistently in examples and documentation: Loop mode (Open loop, Closed loop, Compliant, Direct torque), Motion mode (Absolute Angle, Speed, Relative Angle), Brake mode (Freewheel, Cool brake, Hard brake, Compliant stop)
 - Encoder angle (registers 0/1) and encoder RPM (registers 4/5) follow the active unified direction convention after leaving a TORQUE mode, staying in the same coordinate frame as target registers 8/14
 - A TORQUE sketch whose boot calibration failed keeps capability bit0 set and reports calibration fault/status in registers 66/67/69, so masters can show calibration guidance instead of treating it as a basic open/closed-loop firmware
+- TORQUE `getMotorState(POSITION_REACHED)` (register 6) now uses a reached latch with hysteresis (2.5x position threshold and 5 deg/s exit velocity), preventing compliant-hold dither from chattering the moving status
 - Modbus slave examples support the new register block, including homing; see `docs/ModbusUtilitiesDocumentation.md`
 
 ### Compliant position and calibration

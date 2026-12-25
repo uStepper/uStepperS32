@@ -54,7 +54,7 @@ Modbus slave examples.
 | Encoder Angle | 0 and 1 | float32 | Degrees | Cumulative angle moved (multi-turn, signed, not wrapped to 0..360). Follows the active shaft-direction convention so it matches target registers 8/9 and 14/15, including after switching out of a TORQUE loop mode. |
 | Driver RPM | 2 and 3 | float32 | RPM | Driver velocity (sign = direction). Updated at 50 Hz. |
 | Encoder RPM | 4 and 5 | float32 | RPM | Encoder velocity estimate (same sign convention as Encoder Angle). |
-| Motor State | 6 | uint16 | - | **0 = target position reached, 1 = moving / not reached** (`getMotorState(POSITION_REACHED)`). Updated at 50 Hz. |
+| Motor State | 6 | uint16 | - | **0 = target position reached, 1 = moving / not reached** (`getMotorState(POSITION_REACHED)`). In TORQUE modes the reached state uses hysteresis (2.5x position threshold / 5 deg/s exit) so compliant-hold dither does not chatter the flag. Updated at 50 Hz. |
 | Stall Status | 7 | uint16 | - | 1 = stalled (only meaningful when StallGuard is enabled by the sketch; otherwise 0). Updated at 50 Hz. |
 
 ## Command / Configuration Registers

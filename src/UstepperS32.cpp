@@ -198,7 +198,22 @@ bool UstepperS32::getMotorState(uint8_t statusType)
 		switch (statusType)
 		{
 		case POSITION_REACHED:
-			return (err < this->positionThresholdDeg && vel < 1.0f) ? 0 : 1;
+			// Compliant hold can dither around the target. Latch "reached"
+			// with separate enter/exit thresholds so register 6/status do not
+			// chatter while the shaft is holding position.
+			if (this->torquePositionReachedLatch)
+			{
+				if (err > this->positionThresholdDeg * 2.5f || vel > 5.0f)
+					this->torquePositionReachedLatch = false;
+				else
+					return 0;
+			}
+			if (err < this->positionThresholdDeg && vel < 1.0f)
+			{
+				this->torquePositionReachedLatch = true;
+				return 0;
+			}
+			return 1;
 		case STANDSTILL:
 			return (vel < 1.0f) ? 0 : 1;
 		case VELOCITY_REACHED:
@@ -745,6 +760,7 @@ bool UstepperS32::setLoopMode(uint8_t newLoopMode)
 	if (this->mode == DROPIN)
 		return false;
 
+	this->torquePositionReachedLatch = false;
 	if (newLoopMode == LOOP_OPEN || newLoopMode == LOOP_CLOSED)
 	{
 		uint8_t target = (newLoopMode == LOOP_CLOSED) ? CLOSEDLOOP : NORMAL;
@@ -940,6 +956,7 @@ void UstepperS32::stop(bool mode)
 	{
 		// Zero torque command (coils remain driven with zero current vector).
 		// Use freewheelTorque() to release the outputs.
+		this->torquePositionReachedLatch = false;
 		this->torque.setTorquePercent(0.0f);
 		return;
 	}
@@ -1118,6 +1135,7 @@ void UstepperS32::setCoggingScale(float scale)
 
 void UstepperS32::freewheelTorque(void)
 {
+	this->torquePositionReachedLatch = false;
 	if (this->torqueReady)
 		this->torque.freewheel();
 }

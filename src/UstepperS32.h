@@ -634,6 +634,8 @@ class UstepperS32
 	float maxAccelerationFPS2 = 2000.0f;
 	float maxDecelerationFPS2 = 2000.0f;
 	float positionThresholdDeg = 1.0f;
+	/** Hysteresis latch for TORQUE-mode POSITION_REACHED status. */
+	volatile bool torquePositionReachedLatch = false;
 
 	/** Encoder linearization table. */
 	EncoderCalibration encoderCalibration;
