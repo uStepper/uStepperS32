@@ -754,6 +754,12 @@ bool UstepperS32::setLoopMode(uint8_t newLoopMode)
 			float torquePos = this->torque.getPositionDeg();
 			mainTimerPause();
 			this->torque.stop();
+			// The torque path does not use the step driver's standstill current.
+			// Restore the same safe 40 % run/hold defaults as setup(NORMAL)
+			// before re-initialising the driver so closed loop actually holds.
+			uint8_t defaultCurrent = (uint8_t)ceil(0.31 * 40.0);
+			this->driver.current = defaultCurrent;
+			this->driver.holdCurrent = defaultCurrent;
 			this->driver.init(this->microSteps);
 			// Keep the raw encoder angle convention used by torque mode so the
 			// open/closed-loop coordinate matches the torque position after a

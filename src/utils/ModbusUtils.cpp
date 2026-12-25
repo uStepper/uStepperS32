@@ -80,6 +80,10 @@ void ModbusUtils::modbusEnable(UstepperS32 *stepper, uint8_t id, uint32_t baud, 
 
     baseMode = (stepper != nullptr) ? stepper->mode : (uint8_t)NORMAL;
     bool torqueMode = (stepper != nullptr) && stepper->torqueReady && (stepper->mode == TORQUE);
+    // Report torque support for a TORQUE sketch even when its boot electrical
+    // calibration failed, so masters can show "calibration needed" (status
+    // bit0/calibration fault) instead of silently falling back to a basic map.
+    bool torqueCapable = (stepper != nullptr) && (stepper->mode == TORQUE);
 
     // Initialise the compliant-position profile registers from the controller
     // state so that reading them shows the current configuration.
@@ -100,7 +104,7 @@ void ModbusUtils::modbusEnable(UstepperS32 *stepper, uint8_t id, uint32_t baud, 
     mb.Hreg(23, 0); // compliant stop/hold command (auto-clears)
     mb.Hreg(49, 0); // zero-position command (auto-clears)
     mb.Hreg(51, 0); // clear-fault command (auto-clears)
-    initExtended(stepper, torqueMode);
+    initExtended(stepper, torqueCapable);
 
     commandState = CMD_STATE_IDLE;
     previousMode = 0xFF;
@@ -204,6 +208,16 @@ void ModbusUtils::handleModbus(UstepperS32 *stepper) {
                     }
                     stepper->setTorque(0.0f);
                     if (stepper->torque.isOutputsEnabled()) freewheelActive = false;
+                } else {
+                    // Entering a step/driver loop from TORQUE: apply the
+                    // configured Run current to both run and standstill (hold)
+                    // current so Closed loop holds the shaft at standstill
+                    // instead of inheriting the torque path's unused IHOLD=0.
+                    uint16_t runPct = shadowRunCurrent;
+                    if (runPct < 1 || runPct > 100) runPct = 40;
+                    stepper->setCurrent((double)runPct);
+                    stepper->setHoldCurrent((double)runPct);
+                    freewheelActive = false;
                 }
             } else if (!legacyDirect) {
                 // Unsupported on this firmware (e.g. standard NORMAL-only sketch):
@@ -226,9 +240,17 @@ void ModbusUtils::handleModbus(UstepperS32 *stepper) {
 
     const bool torqueMode = (stepper->mode == TORQUE) && stepper->torqueReady;
 
-    // Cheap telemetry (no SPI): encoder angle and encoder RPM.
-    writeFloatAt(0, stepper->encoder.getAngleMoved());
-    writeFloatAt(4, stepper->encoder.getRPM());
+    // Cheap telemetry (no SPI): encoder angle and encoder RPM. In the unified
+    // (torque-calibrated) direction convention positive steps decrease the raw
+    // encoder angle-moved, so mirror the sensor registers to keep them in the
+    // same coordinate frame as target registers 8/14.
+    if (stepper->closedLoopMeasuredInvert) {
+        writeFloatAt(0, -stepper->encoder.getAngleMoved());
+        writeFloatAt(4, -stepper->encoder.getRPM());
+    } else {
+        writeFloatAt(0, stepper->encoder.getAngleMoved());
+        writeFloatAt(4, stepper->encoder.getRPM());
+    }
 
     // SPI-backed / torque telemetry: refresh at 50 Hz
     uint32_t nowMs = millis();

@@ -22,6 +22,8 @@ All notable changes to the uStepper S32 library, from the project README.
 - Stop (register 23) now applies the selected Brake mode (Freewheel, Cool brake, Hard brake or Compliant stop); Cool brake and Hard brake are step-driver modes and are unavailable in Compliant and Direct torque
 - Hard brake defaults to the configured Run current and follows Run current changes; `setBrakeMode()` default brake current now tracks Run current
 - Canonical mode names are used consistently in examples and documentation: Loop mode (Open loop, Closed loop, Compliant, Direct torque), Motion mode (Absolute Angle, Speed, Relative Angle), Brake mode (Freewheel, Cool brake, Hard brake, Compliant stop)
+- Encoder angle (registers 0/1) and encoder RPM (registers 4/5) follow the active unified direction convention after leaving a TORQUE mode, staying in the same coordinate frame as target registers 8/14
+- A TORQUE sketch whose boot calibration failed keeps capability bit0 set and reports calibration fault/status in registers 66/67/69, so masters can show calibration guidance instead of treating it as a basic open/closed-loop firmware
 - Modbus slave examples support the new register block, including homing; see `docs/ModbusUtilitiesDocumentation.md`
 
 ### Compliant position and calibration

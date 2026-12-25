@@ -51,9 +51,9 @@ Modbus slave examples.
 
 | Name | Address | Format | Unit | Description |
 |---|---|---|---|---|
-| Encoder Angle | 0 and 1 | float32 | Degrees | Cumulative angle moved (multi-turn, signed, not wrapped to 0..360). |
+| Encoder Angle | 0 and 1 | float32 | Degrees | Cumulative angle moved (multi-turn, signed, not wrapped to 0..360). Follows the active shaft-direction convention so it matches target registers 8/9 and 14/15, including after switching out of a TORQUE loop mode. |
 | Driver RPM | 2 and 3 | float32 | RPM | Driver velocity (sign = direction). Updated at 50 Hz. |
-| Encoder RPM | 4 and 5 | float32 | RPM | Encoder velocity estimate (sign = direction). |
+| Encoder RPM | 4 and 5 | float32 | RPM | Encoder velocity estimate (same sign convention as Encoder Angle). |
 | Motor State | 6 | uint16 | - | **0 = target position reached, 1 = moving / not reached** (`getMotorState(POSITION_REACHED)`). Updated at 50 Hz. |
 | Stall Status | 7 | uint16 | - | 1 = stalled (only meaningful when StallGuard is enabled by the sketch; otherwise 0). Updated at 50 Hz. |
 
@@ -207,7 +207,7 @@ uses this profile at 500000 baud.
 | Address | Access | Type | Meaning |
 |---|---|---|---|
 | 70 | R | uint16 | Profile version = 2 |
-| 71 | R | uint16 | Capabilities: bit0 torque, bit1 stream, bit2 trajectory, bit3 I/O, bit4 stream modes, bit5 homing |
+| 71 | R | uint16 | Capabilities: bit0 TORQUE sketch present (Compliant/Direct torque available when register 66 bit0 reports calibration ready), bit1 stream, bit2 trajectory, bit3 I/O, bit4 stream modes, bit5 homing |
 | 72 | R | uint16 | Stream status: 0 idle, 1 active, 2 timeout-held, 3 rejected |
 | 73 | R | uint16 | Stream epoch, increments on each accepted start |
 | 74 | R | uint16 | Last result: 0 ok, 1 invalid, 2 unavailable, 3 busy, 4 gate closed, 5 hold input active, 6 aborted, 7 timeout |
