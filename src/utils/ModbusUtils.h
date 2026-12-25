@@ -93,7 +93,7 @@ class UstepperS32;
  *
  * Register map (holding registers, 16-bit). 32-bit floats are little-endian
  * word order: LOW word at the lower address, HIGH word at address+1
- * (the mapping also used by the ESPHome FP32_R value type).
+ * (the mapping also used by legacy ESPHome FP32_R masters).
  *
  *  0..1   Encoder angle moved (float, degrees, cumulative)
  *  2..3   Driver RPM (float, sign = direction)
@@ -152,9 +152,10 @@ class UstepperS32;
  *         bit4 otpw warning, bit8 runaway)
  * 68      Loop overrun count (uint16, saturating)
  * 69      Electrical calibration failure reason (0 = OK, 1 encoder read,
- *         2 sign test, 3 minimum move, 4 asymmetry)
+ *         2 equilibria on the same side, 3 moved less than 0.2 full step,
+ *         4 asymmetric +/-90 degree response)
  *
- * Extended profile (registers 70..127):
+ * Extended profile (version 2, registers 70..127):
  * 70      Profile version (2)
  * 71      Capability bitmask (0x0001 torque, 0x0002 stream, 0x0004 trajectory,
  *         0x0008 inputs, 0x0010 stream modes, 0x0020 homing)
@@ -167,6 +168,12 @@ class UstepperS32;
  * 86      Homing state (0 idle, 1 homing, 2 completed, 3 failed)
  * 87      Homing result (0 ok, 1 invalid, 2 unavailable, 3 busy,
  *         4 gate closed, 5 hold active, 6 aborted, 7 timeout)
+ * 90..97  Input 0..3 config (even) and event counter (odd), D0/D1/D7/D8
+ * 100..104 Stream target/control/sequence heartbeat
+ * 110..118 Trajectory control/state/fill/capacity/total/consumed/underruns/
+ *         error/interval
+ * 120..123 Trajectory sample write window (position float32, sequence,
+ *         reserved)
  *
  * Settings are applied only when their value changes. In DROPIN mode motion
  * commands and loop mode are ignored. In open/closed loop modes motion modes
@@ -186,7 +193,7 @@ public:
      * @param id Modbus slave ID.
      * @param baud Baud rate for Modbus communication (must match the Modbus
      *             master; the uStepper S32 WiFi Shield unified firmware uses
- *             500000).
+     *             500000).
      * @param port Optional Stream to use instead of Serial2 (e.g. &Serial for
      *             USB CDC or another UART). The caller must call port->begin()
      *             itself when a custom port is passed. Modbus RTU defaults to

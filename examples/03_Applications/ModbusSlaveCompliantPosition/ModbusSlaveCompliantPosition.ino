@@ -3,10 +3,11 @@
  *
  * Runs the encoder-based direct-current torque controller and exposes the
  * compliant-position profile over Modbus RTU: position target in registers
- * 8/9 (Operation Mode 0 = Absolute Angle / Compliant Position; Loop Mode 2
- * = Compliant), direct torque in registers 47/48 (Loop Mode 3 = Direct
- * Torque, legacy Operation Mode 4 also accepted), torque/compliance/yield-band/
- * gain configuration in registers 30..51 and telemetry in registers 52..69.
+ * 8/9 (Motion mode 0 = Absolute Angle; Loop mode 2 = Compliant), direct torque
+ * in registers 47/48 (Loop mode 3 = Direct torque, legacy Operation Mode 4
+ * alias also accepted), torque/compliance/yield-band/gain configuration in
+ * registers 30..51, telemetry in registers 52..69, and the extended profile 2
+ * in registers 70..127 (live stream, trajectory, inputs and homing).
  *
  * Works with the uStepper S32 WiFi Shield unified firmware (browser GUI,
  * Home Assistant integration and RS485 gateway) and any Modbus master.
@@ -17,6 +18,10 @@
  * Absolute Angle, Speed or Relative Angle. Brake mode register 16 selects
  * Freewheel, Cool brake, Hard brake or Compliant stop. Homing registers
  * 80..87 provide non-blocking StallGuard homing.
+ *
+ * The sketch boots freewheeled with response preset 2 (Gentle) and 20 %
+ * compliance torque; select Compliant or Direct torque to enable torque
+ * outputs.
  *
  * IMPORTANT: the motor must be free and stationary during reset so the
  * electrical-angle calibration at boot can complete. If calibration fails the

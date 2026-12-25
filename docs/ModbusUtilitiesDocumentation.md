@@ -34,7 +34,7 @@ Modbus slave examples.
 
 - **32-bit floats** are stored in two consecutive 16-bit holding registers in
   **little-endian word order**: the **low word is at the lower address**, the
-  **high word at address + 1**. This is also the ESPHome `FP32_R` word order.
+  **high word at address + 1**. This is also the legacy ESPHome `FP32_R` word order.
   Example: Target Angle at registers 8 and 9: register 8 = low 16 bits,
   register 9 = high 16 bits.
 - Integer values are stored in a single 16-bit holding register.
@@ -78,8 +78,7 @@ Modbus slave examples.
 
 These registers extend the profile for a firmware sketch that calls
 `setup(TORQUE, fullSteps)` (see `examples/03_Applications/ModbusSlaveCompliantPosition`).
-Writes are ignored in non-TORQUE modes. 32-bit floats use low word first
-(low word first).
+Writes are ignored in non-TORQUE modes. 32-bit floats use low word first.
 
 | Name | Address | Format | Unit | Description |
 |---|---|---|---|---|
@@ -192,7 +191,7 @@ register 22 reverts to 0/1.
 - `examples/03_Applications/ModbusSlaveCompliantPosition` - TORQUE-mode
   compliant-position slave (500000 baud) with runtime switching between open,
   closed, compliant and direct torque loop modes; defaults: max velocity
-  500 RPM, max acceleration 100 rev/s^2 (TORQUE control is independent of microstepping; default 256).
+  500 RPM, max acceleration 100 rev/s^2 (TORQUE control is independent of microstepping; default 256). It boots freewheeled with response preset 2 (Gentle) and 20% compliance torque; select Compliant or Direct torque to enable the torque outputs.
 - `examples/03_Applications/ModbusMasterBounce` — Modbus master using the
   `ModbusMaster` library (500000 baud)
 - The uStepper S32 WiFi Shield unified firmware uses this profile directly for
@@ -202,62 +201,154 @@ register 22 reverts to 0/1.
   It is used by `tools/bench/test_s32_profile.py` in the WiFi shield repository
   and is not a production sketch.
 
-## Extended profile (version 2), registers 70–127
+## Extended profile (version 2), registers 70-127
 
-`MODBUS_REG_COUNT` is now 128. Registers 0–69 and their semantics are unchanged;
-masters that do not know the extension can ignore it. The complete register,
-input-config and protocol description is maintained in the WiFi shield
-repository at `docs/register-map.md`; the implementation is in
-`src/utils/ModbusUtils.{h,cpp}`.
+`MODBUS_REG_COUNT` is 128. Registers 0-69 and their semantics are unchanged;
+masters that do not know the extension can ignore it. The implementation is in
+`src/utils/ModbusUtils.{h,cpp}`; the uStepper S32 WiFi Shield unified firmware
+uses this profile at 500000 baud.
 
-Summary:
+| Address | Access | Type | Meaning |
+|---|---|---|---|
+| 70 | R | uint16 | Profile version = 2 |
+| 71 | R | uint16 | Capabilities: bit0 torque, bit1 stream, bit2 trajectory, bit3 I/O, bit4 stream modes, bit5 homing |
+| 72 | R | uint16 | Stream status: 0 idle, 1 active, 2 timeout-held, 3 rejected |
+| 73 | R | uint16 | Stream epoch, increments on each accepted start |
+| 74 | R | uint16 | Last result: 0 ok, 1 invalid, 2 unavailable, 3 busy, 4 gate closed, 5 hold input active, 6 aborted, 7 timeout |
+| 75 | R | uint16 | Last opcode: 1 stream, 2 trajectory, 3 input, 4 homing |
+| 76 | R | uint16 | Debounced active input levels, bit per input |
+| 78 | R/W | uint16 | Stream watchdog timeout, 50-5000 ms (default 300) |
+| 80-81 | R/W | float32 | Homing velocity, RPM (10-1000, default 40) |
+| 82 | R/W | uint16 | Homing direction: 0 Counter-clockwise (CCW), 1 Clockwise (CW), default 1 |
+| 83 | R/W | int16 | Homing StallGuard threshold, -64 to 63, default 4 |
+| 84 | R/W | uint16 | Homing timeout, 1-600 seconds, default 60 |
+| 85 | W | uint16 | Homing command (one-shot, auto-clears): 1 start, 2 abort |
+| 86 | R | uint16 | Homing state: 0 idle, 1 homing, 2 completed, 3 failed |
+| 87 | R | uint16 | Homing result: 0 ok, 1 invalid, 2 unavailable, 3 busy, 4 gate closed, 5 hold active, 6 aborted, 7 timeout |
+| 90, 92, 94, 96 | R/W | uint16 | Input 0-3 configuration (D0, D1, D7, D8) |
+| 91, 93, 95, 97 | R | uint16 | Input 0-3 event counter, increments on active edge for pause/replay actions |
+| 100-101 | R/W | float32 | Stream target |
+| 102 | R/W | uint16 | Stream control: 0 stop, 1 position, 2 speed, 3 torque |
+| 104 | W | uint16 | Stream sequence; increment every update to refresh the watchdog |
+| 110 | W | uint16 | Trajectory command (one-shot, auto-clears): 1 arm/clear, 2 start, 3 pause, 4 resume, 5 abort |
+| 111 | R | uint16 | Trajectory state: 0 idle, 1 armed, 2 playing, 3 paused, 4 completed, 5 underrun, 6 error |
+| 112 | R | uint16 | Buffered sample count |
+| 113 | R | uint16 | Buffer capacity = 128 |
+| 114 | R/W | uint16 | Expected total samples; write after arm, before start |
+| 115 | R | uint16 | Consumed samples |
+| 116 | R | uint16 | Underrun count |
+| 117 | R | uint16 | Last trajectory error (same code set as result) |
+| 118 | R/W | uint16 | Sample interval, 10-1000 ms (default 50) |
+| 120-121 | W | float32 | Trajectory sample position |
+| 122 | W | uint16 | Trajectory sample sequence; a changed value enqueues the sample while armed, playing or paused |
+| 123 | - | uint16 | Reserved |
 
-| Address | Purpose |
+### Input configuration word
+
+| Bits | Meaning |
 |---|---|
-| 70 / 71 | Profile version (2) / capability bits (torque, stream, trajectory, I/O, stream modes, homing) |
-| 72–75 | Stream status, epoch, last result, last opcode |
-| 76 / 78 | Debounced input mask / stream watchdog timeout (default 300 ms) |
-| 80-84 | Homing velocity float32 RPM, direction (0 CCW, 1 CW), signed int16 StallGuard threshold, timeout seconds |
-| 85-87 | Homing command (1 start, 2 abort), state (0 idle, 1 homing, 2 completed, 3 failed), result code |
-| 90–97 | Four input configurations and event counters (D0, D1, D7, D8) |
-| 100–104 | Stream target (float32), control (0 stop, 1 position, 2 speed, 3 torque), sequence heartbeat |
-| 110–118 | Trajectory control/state/fill/capacity/total/consumed/underruns/error/sample interval |
-| 120–123 | Trajectory sample write window: position float32, sequence, reserved |
+| 0 | Enable |
+| 1 | Active low (contact to GND with internal pull-up) |
+| 2-4 | Action: 0 none, 1 hold locally, 2 pause/resume event, 3 replay start/stop event, 4 condition gate |
+| 5-6 | Reserved, write 0 |
+| 7-15 | Debounce in milliseconds (0-511) |
 
-- **Live stream:** write `100..104` with the target and an incrementing sequence
-  at the desired rate. Missing updates for the watchdog interval stop the
-  stream and hold the current position (compliant stop, hard-stop fallback).
-  Mode compatibility is checked on the S32.
-- **Trajectory:** arm (110 = 1), write total (114) and interval (118), enqueue
-  samples through `120..123` while armed/playing/paused, start (110 = 2).
-  States: 0 idle, 1 armed, 2 playing, 3 paused, 4 completed, 5 underrun,
-  6 error. Pause/resume/abort are commands 3/4/5.
-- **Position coherence:** while a stream or trajectory applies a position,
-  register 8 is kept equal to the applied target so the legacy TORQUE mode-0
-  path holds the same target after completion.
-- **Homing:** writes 80-84 configure velocity, direction, threshold and
-  timeout and writing 85 = 1 starts a non-blocking StallGuard search. State 86
-  reports 0 idle, 1 homing, 2 completed, 3 failed and result 87 reports 0 ok,
-  1 invalid, 2 unavailable, 3 busy, 4 gate closed, 5 hold active, 6 aborted,
-  7 timeout. Defaults are 40 RPM, CW, threshold 4 and 60 s. From Compliant or
-  Direct torque homing temporarily uses Closed loop and restores the previous
-  mode with torque at zero. Stop, Hold, a closed gate or a brake change aborts
-  it. Completed homing resets the encoder home to 0 degrees.
-- **Inputs:** enabled pins use input pull-up. Active-low suits a contact to
-  GND. Actions: 0 none, 1 hold locally, 2 pause/resume event, 3 replay event,
-  4 condition gate. Debounce is bits 7–15 of the config word in milliseconds.
+`cfg = 1 | (activeLow << 1) | (action << 2) | (debounce << 7)`.
+
+### Stream protocol
+
+1. Select the motion with the standard registers first (loop 22 and motion 17),
+   e.g. Compliant loop mode.
+2. Write registers `100..104` with `[target_lo, target_hi, control, 0, seq++]`.
+3. Repeat at the desired rate while the target is held. The sequence must
+   change on every update; it refreshes the watchdog even when the target value
+   is unchanged.
+4. Write control 0 at 102 (or let the watchdog expire) to hold. Stop (register
+   23), Hold input or a closed gate also ends the stream and holds position.
+
+The S32 checks mode compatibility: control 3 requires compliant-capable
+firmware in Direct torque loop; controls 1/2 are rejected in Direct torque
+loop. Rejections set stream status 3 and last result 2/3/4/5. Targets are
+validated on every refresh: non-finite or out-of-range values reject the
+stream instead of reapplying the previous target. Position targets are clamped
+to +/-36000 degrees, speed commands to the configured maximum velocity, and
+torque commands to +/-100%. When a stream or trajectory applies a position,
+register 8 is kept coherent with the applied target so the legacy mode-0
+handler cannot snap back after completion.
+
+### Trajectory protocol
+
+1. Write 110 = 1 (arm). This clears the queue, consumed/underrun counters and
+   total, and captures the current sample-window sequence so old data is not
+   enqueued.
+2. Write 114 = total sample count and 118 = interval in ms.
+3. Write samples to `120..123`: `[pos_lo, pos_hi, seq++, 0]`. Samples may be
+   sent while armed, playing or paused, up to capacity; positions must be
+   finite and within +/-36000 degrees, otherwise the sample is rejected with
+   result 1. Use 128-sample capacity with a healthy look-ahead.
+4. Write 110 = 2 (start) when at least one sample is queued. The first sample is
+   applied immediately; the next samples are linearly interpolated and
+   consumed every interval.
+5. Read 111, 112, 115, 116 and 117 for state and diagnostics. 4 = completed and
+   holding, 5 = ran dry and holding last target, 6 = error.
+6. Pause/resume with 110 = 3/4; abort with 110 = 5 (holds current position).
+   Completion does not stop the drive; it keeps the final target in the active
+   position mode.
+
+### Inputs
+
+Enabled active-low inputs use the internal pull-up; active-high inputs use the
+internal pull-down, so an unconnected pin is inactive in both modes. State is
+debounced and exposed in register 76. On an active edge or active level:
+
+- action 1 is a latched hold while the contact stays active: it stops
+  stream/trajectory, holds the current position (without re-enabling torque
+  outputs that were freewheeled), increments the input event counter and
+  rejects new streams/trajectories with result 5. Releasing the contact clears
+  the latch; a new command is required to move again;
+- actions 2 and 3 increment the per-input event counter (odd registers) without
+  touching motor state;
+- action 4 is a condition gate: while the debounced input is inactive, motion
+  starts are refused and an active stream/trajectory is stopped and held
+  locally.
+
+Pin mapping: D0 = digital 0, D1 = digital 1, D7 = digital 7, D8 = digital 8.
+Only these four inputs are exposed.
+
+### Homing protocol
+
+1. Write registers 80-84 with velocity, direction, threshold and timeout.
+2. Write register 85 = 1 to start or 2 to abort.
+3. Read registers 86 and 87 for state and result.
+
+Homing is non-blocking inside `handleModbus()`. It uses StallGuard and the same
+search behaviour as `moveToEnd()` and is available in Open loop and Closed
+loop. Starting from Compliant or Direct torque temporarily switches to Closed
+loop, and a successful or aborted sequence restores the previous loop mode with
+torque at zero. A completed homing sequence resets the encoder home so the
+stopped position is 0 degrees. Stop, a Hold input, a closed condition gate or a
+brake mode change aborts a running sequence. A latched protection fault is not
+cleared by homing.
+
+### Implementation notes
+
+- Registers 70-127 are initialised by `modbusEnable()`; the legacy map and
+  state machine are unchanged.
 - A profile-1 sketch replies to the address-70 probe with exception 0x02; the
   WiFi shield then runs with standard-register features only.
-- **Hold input latching:** action 1 latches while the contact is active,
-  increments the input event counter, rejects new stream/trajectory starts with
-  result 5 and does not re-enable freewheeled torque outputs. Active-low inputs
-  use pull-up; active-high inputs use pull-down.
-- **Safe transitions:** explicit stop works in speed mode on non-TORQUE
-  firmware, resets legacy one-shot command tracking, and keeps register 8
-  coherent. Trajectory completion keeps the final target active without a
-  preload hard-stop. Enabling outputs from freewheel preloads current position
-  (or zero torque). Latched torque protection faults are only cleared by the
-  explicit Clear-fault command (register 51).
+- Floating-point words are low-word-first, matching existing S32 masters.
+- Torque fault bits 1, 2 and 8 are latched protection trips. Enabling outputs
+  refuses to re-energise while they are set; only the explicit Clear-fault
+  command (register 51) releases them. Register 66 bit0 (`torqueReady`) remains
+  set while a calibrated TORQUE sketch runs in open/closed loop, so the host
+  can switch back to Compliant or Direct torque without resetting.
+- Leaving torque outputs freewheeled does not auto-enable them on a stream
+  watchdog or input hold. Only an explicit output-enable or Stop/Hold action
+  re-energises compliant hold, and enabling from freewheel preloads the current
+  position (or zero torque in direct-torque mode) to avoid a jump.
+- A successful explicit stop resets legacy one-shot command tracking, so the
+  same relative move can be repeated after a stop. Starting a trajectory or
+  stream does not force a stop at completion; the final target stays active.
 - `ModbusSlaveCompliantPosition` leaves outputs freewheeled at boot with
   Gentle stiffness / 20% spring force defaults. Select Compliant or Direct
   torque to enable torque outputs.

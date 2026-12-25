@@ -369,8 +369,8 @@ class UstepperS32
 	 *				HARDBRAKE 2 - This will make the motor brake by sending the full specified current through the coils. This will provide high holding torque, but will make the driver (and motor) dissipate power
 	 *				COMPLIANTBRAKE 3 - Calls stopCompliant(): stop and hold the current position with the compliant position loop (TORQUE-calibrated firmware; yields above compliance limit). In TORQUE mode FREEWHEELBRAKE releases the outputs; COOLBRAKE/HARDBRAKE remain standard-driver only.
 	 *
-	 * @param[in]   brakeCurrent (optional) -  if HARDBRAKE is used as mode, this argument sets the current to use for braking (0-100% of 2A).
-	 * 				If not specified, the configured Run current is used so Hard brake matches Run current.
+	 * @param[in]   brakeCurrent (optional) -  if HARDBRAKE is used as mode, this argument sets the current to use for braking (0-100% of the driver current scale).
+	 * 				If omitted or negative, the configured Run current is used so Hard brake matches Run current and follows Run current changes while selected.
 	*/
 	void setBrakeMode(uint8_t mode, float brakeCurrent = -1.0);
 

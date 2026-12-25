@@ -2,7 +2,8 @@
 
 The uStepper S32 library provides step/direction, closed-loop, drop-in and
 encoder-based torque/compliant position control for the uStepper S32 board
-(STM32F401 + TMC5130A + TLE5012B), with 23 examples and Modbus RTU support.
+(STM32F401 + TMC5130A + TLE5012B), with 23 examples, a 128-register Modbus RTU
+profile (version 2) and integration with the uStepper S32 WiFi Shield.
 Tested with Arduino IDE 1.8.15 or newer.
 
 **[uStepper S32 Technical Manual](https://ustepper.com/docs/usteppers32/html/index.html)** ·
@@ -101,6 +102,18 @@ and pass the boot calibration.
 | [`DROPIN`](https://ustepper.com/docs/usteppers32/html/guides/drop-in.html) | Drop-in StepStick-compatible closed-loop operation | Compatibility mode for existing controller boards; external STEP/DIR/ENABLE drive the motion, settings are RAM-only |
 | [`CLOSEDLOOP`](https://ustepper.com/docs/usteppers32/html/concepts/closed-loop.html) | Legacy encoder correction around the TMC ramp generator | Deprecated; new designs should use `TORQUE` with `setPosition()` |
 
+## Modbus RTU profile
+
+The Modbus RTU slave exposes 128 holding registers (profile version 2).
+Registers 0-69 cover status, motion commands, the compliant-position/torque
+profile and telemetry with the legacy behaviour preserved. Registers 70-127
+add capability/profile discovery, live target streaming with a watchdog,
+buffered trajectory playback, local S32 inputs on D0/D1/D7/D8 and non-blocking
+StallGuard homing (registers 80-87). The uStepper S32 WiFi Shield unified
+firmware uses this profile at 500000 baud; see
+[`docs/ModbusUtilitiesDocumentation.md`](docs/ModbusUtilitiesDocumentation.md)
+and the technical manual for the full register map.
+
 ## Repository layout
 
 | Path | Contents |
@@ -157,7 +170,7 @@ and [Known limitations](https://ustepper.com/docs/usteppers32/html/troubleshooti
 
 See [CHANGELOG.md](CHANGELOG.md) for the full version history, or the manual's
 [Release notes](https://ustepper.com/docs/usteppers32/html/releases.html) for
-highlights and 1.5.0 upgrade notes.
+highlights and 1.6.0 upgrade notes.
 
 ## License
 

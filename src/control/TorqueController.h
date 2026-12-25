@@ -132,13 +132,24 @@ class TorqueController
 	uint16_t getRawAbsolute(void) const { return lastRawAbs; }
 	float getElectricalAngleDeg(void) const;
 	uint8_t getIRUN(void) const { return irunMaxForRated; }
+	/** Electrical calibration failure reason (0 = OK, 1 encoder read,
+	 *  2 equilibria on the same side, 3 moved less than 0.2 full step,
+	 *  4 asymmetric +/-90 degree response). */
 	uint8_t getCalibrationFault(void) const { return calibrationFault; }
-	/** Raw encoder readings (0, +90, -90 electrical) and the unwrapped signed
-	 *  deltas used by the last calibration check, in 15-bit encoder counts. */
+	/** Raw encoder reading at the 0 degree electrical alignment vector
+	 *  (15-bit encoder counts). */
 	int32_t getCalibrationR0(void) const { return calR0; }
+	/** Raw encoder reading at the +90 degree electrical alignment vector
+	 *  (15-bit encoder counts). */
 	int32_t getCalibrationRp(void) const { return calRp; }
+	/** Raw encoder reading at the -90 degree electrical alignment vector
+	 *  (15-bit encoder counts). */
 	int32_t getCalibrationRn(void) const { return calRn; }
+	/** Unwrapped signed delta from R0 to Rp used by the last calibration
+	 *  check (15-bit encoder counts). */
 	int32_t getCalibrationDp(void) const { return calDp; }
+	/** Unwrapped signed delta from R0 to Rn used by the last calibration
+	 *  check (15-bit encoder counts). */
 	int32_t getCalibrationDn(void) const { return calDn; }
 	bool isOvertempWarning(void) const { return otpwActive; }
 	bool isThermalDerated(void) const { return otpwActive; }

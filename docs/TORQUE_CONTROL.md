@@ -245,17 +245,23 @@ integration and RS485 gateway):
   example).
 - Registers 52..69 report torque position, torque command, coil current,
   full-scale current, effective yield band, target error, velocity, status
-  bits, faults and loop overruns.
+  bits, faults, loop overruns and calibration fault.
+- Registers 70..127 (profile version 2) add capability discovery, live stream,
+  buffered trajectory playback, local inputs and non-blocking StallGuard
+  homing; see `docs/ModbusUtilitiesDocumentation.md`.
+- The example boots freewheeled with response preset 2 (Gentle) and 20 %
+  compliance torque. Select Compliant or Direct torque to enable the torque
+  outputs.
 The shield GUI hides the manual gain registers 37/39/41; they
 remain available on the Modbus register map for advanced tuning.
 Keep the shaft free and stationary during reset so the boot electrical-angle
 calibration succeeds; if it fails the sketch keeps answering Modbus and the
 actual failure reason is visible in status register 66 bit0 and calibration
-fault register 69 (1 encoder read, 2 did not settle on opposite sides, 3 did not
-move enough, 4 asymmetric). On a back-to-back coupled rig the combined detent
-and friction of the second motor can exceed the 40 % calibration torque at
-some shaft angles (reason 2/3); free the second motor or rotate the shaft a
-little and reset.
+fault register 69 (1 encoder read, 2 equilibria on the same side, 3 moved less
+than 0.2 full step, 4 asymmetric +/-90 degree response). On a back-to-back
+coupled rig the combined detent and friction of the second motor can exceed
+the 40 % calibration torque at some shaft angles (reason 2/3); free the second
+motor or rotate the shaft a little and reset.
 
 ## Build and upload
 

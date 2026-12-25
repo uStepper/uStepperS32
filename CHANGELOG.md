@@ -2,7 +2,20 @@
 
 All notable changes to the uStepper S32 library, from the project README.
 
-## Unreleased
+## Version 1.6.0
+
+### Modbus profile 2
+
+- Expanded the Modbus holding map from 70 to 128 registers (`MODBUS_REG_COUNT` 128, profile version 2); registers 0-69 keep their legacy behaviour
+- Profile/capability registers 70-75 report version 2 and capability bits (torque, stream, trajectory, I/O, stream modes, homing); a profile-1 sketch answers the address-70 probe with exception 0x02 so masters can fall back gracefully
+- Live target stream (registers 100-104 and 78): streamed targets with sequence heartbeat, configurable watchdog timeout (default 300 ms), mode-compatibility checks, validation/clamping and rejection/last-result reporting
+- Buffered trajectory playback (registers 110-123): arm/start/pause/resume/abort commands, 128-sample FIFO, interpolation interval, sample enqueueing while armed/playing/paused, and completion/underrun/error status
+- Local S32 inputs on D0, D1, D7 and D8 (registers 90-97): pull-up/pull-down selection, debounce, event counters and actions hold locally, pause/resume event, replay start/stop event and condition gate
+- Position coherence: while a stream or trajectory applies a position, register 8 is kept equal to the applied target so the legacy TORQUE mode-0 path cannot snap back after completion
+- Safe transitions: explicit stop works in speed mode on non-TORQUE firmware, clears legacy one-shot command tracking, keeps register 8 coherent, and does not force a hard stop on trajectory completion; enabling outputs from freewheel preloads the current position (or zero torque)
+- Latched torque protection faults are only cleared by the explicit Clear-fault command (register 51); freewheel is not undone by stream/trajectory watchdogs or a Hold input
+- `ModbusSlaveCompliantPosition` boots freewheeled with response preset 2 (Gentle) and 20% compliance torque defaults; select Compliant or Direct torque to enable torque outputs. The sketch supports the full profile 2 register block, including homing
+- Added `tools/usb_modbus_bench`, a bench-only USB CDC copy of the compliant Modbus profile for register/profile testing (not a production sketch)
 
 ### Modbus, GUI and homing
 
@@ -14,9 +27,9 @@ All notable changes to the uStepper S32 library, from the project README.
 
 ### Compliant position and calibration
 
-- Fixed TORQUE electrical-angle calibration: +90 to -90 electrical now ramps in 45 degree steps instead of a 180 degree jump, deltas are unwrapped modulo the electrical period for either motor phase/encoder orientation, and the movement check runs before the sign test (stuck rotor reports fault 3, not fault 2); added calibration diagnostic getters
+- Fixed TORQUE electrical-angle calibration: +90 to -90 electrical now ramps in 45 degree steps instead of a 180 degree jump, deltas are unwrapped modulo the electrical period for either motor phase/encoder orientation, and the movement check runs before the sign test (stuck rotor reports fault 3, not fault 2); added calibration diagnostic getters `getCalibrationR0/Rp/Rn/Dp/Dn()`
 - Fixed torque direction for boards calibrated with `electroSign = -1`: positive torque now always increases the encoder angle, preventing positive feedback in position mode
-- Reduced the automatic position stiffness cap from 8 to 4.5 %/deg so the effective yield band widens instead of exciting the undamped rotor resonance; automatic Kd remains 0
+- Reduced the automatic position stiffness cap from 8 to 4.5 %/deg so the effective yield band widens instead of exciting the undamped rotor resonance; automatic Kd remains 0 and the quiet hold band behaviour is unchanged
 
 ## Version 1.5.0
 
