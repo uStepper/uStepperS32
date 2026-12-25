@@ -65,14 +65,17 @@ class TorqueController
 	 *  drive is set to zero until |error| exceeds exitDeg or the exit speed. */
 	void setHoldBand(float enterDeg, float exitDeg = -1.0f);
 	void setHoldBandSpeed(float enterDegPerSec, float exitDegPerSec);
+	/** Largest small-signal stiffness used by the automatic response presets
+	 *  (percent rated torque per mechanical degree). */
+	static constexpr float AUTO_KP_MAX = 4.5f;
 	void zeroPosition(void);
 	void setMaxVelAcc(float velDegPerSec, float accDegPerSec2);
 	void setRated(float ratedTorqueNm, float ratedCurrentA);
 	/** Yield band in mechanical degrees: spring up to limit inside, constant torque outside. */
 	void setYieldBandDeg(float deg);
 	float getYieldBandDeg(void) const { return yieldBandDeg; }
-	/** Effective yield band after the stability limit (T_limit/8 %/deg or
-	 *  manual T_limit/Kp) has been applied. */
+	/** Effective yield band after the stability limit (T_limit/AUTO_KP_MAX
+	 *  or manual T_limit/Kp) has been applied. */
 	float getEffectiveYieldBandDeg(void) const { return effectiveYieldBandDeg; }
 	/** Update the electrical pole count after a runtime full-steps change. */
 	void setFullSteps(uint16_t fullSteps);
@@ -130,6 +133,13 @@ class TorqueController
 	float getElectricalAngleDeg(void) const;
 	uint8_t getIRUN(void) const { return irunMaxForRated; }
 	uint8_t getCalibrationFault(void) const { return calibrationFault; }
+	/** Raw encoder readings (0, +90, -90 electrical) and the unwrapped signed
+	 *  deltas used by the last calibration check, in 15-bit encoder counts. */
+	int32_t getCalibrationR0(void) const { return calR0; }
+	int32_t getCalibrationRp(void) const { return calRp; }
+	int32_t getCalibrationRn(void) const { return calRn; }
+	int32_t getCalibrationDp(void) const { return calDp; }
+	int32_t getCalibrationDn(void) const { return calDn; }
 	bool isOvertempWarning(void) const { return otpwActive; }
 	bool isThermalDerated(void) const { return otpwActive; }
 	uint32_t getLoopTimeUs(void) const { return loopTimeUs; }
@@ -205,6 +215,11 @@ class TorqueController
 	volatile uint32_t overrunCount = 0;
 	uint32_t lastEntryCycle = 0;
 	uint8_t calibrationFault = 0;
+	int32_t calR0 = -1;
+	int32_t calRp = -1;
+	int32_t calRn = -1;
+	int32_t calDp = 0;
+	int32_t calDn = 0;
 
 	// Outputs
 	volatile float torqueCmdPct = 0.0f; // net commanded shaft torque
@@ -232,7 +247,7 @@ class TorqueController
 	volatile float refVelDegS = 0.0f;
 	volatile bool immediateRef = false;
 	volatile float posVelDegS = 0.0f;
-	/** Alpha-beta position/velocity observer state (deg, deg/s). */
+	/** Low-noise alpha-beta position/velocity observer state (deg, deg/s). */
 	float posHatDeg = 0.0f;
 	uint8_t posHatInit = 0;
 	volatile float integralPct = 0.0f;

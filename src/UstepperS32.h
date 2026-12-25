@@ -485,7 +485,7 @@ class UstepperS32
 
 	/** Set the yield band in mechanical degrees (spring transition width).
 	 *  In automatic response mode the effective band is widened to
-	 *  max(configured, T_limit/8 %/deg) for loop stability; in manual gain mode
+	 *  max(configured, T_limit/4.5 %/deg) for loop stability; in manual gain mode
 	 *  it is max(T_limit/Kp, 0.02 deg). Use the torque controller's
 	 *  getEffectiveYieldBandDeg() to read the effective value. */
 	void setTorqueYieldBand(float degrees);
@@ -571,7 +571,8 @@ class UstepperS32
 	/** True while the driver reports an overtemperature pre-warning (torque derated). */
 	bool isOvertempWarning(void);
 	/** Reason code of the last electrical calibration attempt (0 = OK,
-	 *  1 encoder read, 2 sign test, 3 min move, 4 asymmetry). */
+	 *  1 encoder read, 2 equilibria ended on the same side, 3 moved less than
+	 *  0.2 full step, 4 asymmetric +/-90 degree response). */
 	uint8_t getElectricalCalibrationFault(void);
 	int16_t getMSCURACT_A(void);
 	int16_t getMSCURACT_B(void);

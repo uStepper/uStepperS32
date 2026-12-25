@@ -360,7 +360,11 @@ void TorqueController::setDirectVectorCurrents(float torquePct, uint16_t rawAbs)
 				   elecOffsetRad;
 	float s = sinf(thetaE);
 	float c = cosf(thetaE);
-	float amp = torquePct * ampPerPercent; // 1 % rated torque -> ampPerPercent (clamped to +/-255)
+	// Positive torque must increase the encoder angle on both encoder/phase
+	// orientations. thetaE follows electroSign, so without this factor a board
+	// calibrated with electroSign=-1 responded to positive torque by moving in
+	// the negative direction (positive feedback in every position loop).
+	float amp = torquePct * (float)electroSign * ampPerPercent; // 1 % -> ampPerPercent (clamped +/-255)
 	int32_t a = (int32_t)lroundf(-amp * s);
 	int32_t b = (int32_t)lroundf(amp * c);
 	if (a > 255)
@@ -592,12 +596,14 @@ void TorqueController::slowLoop(void)
 		float y = yieldBandDeg;
 		if (y < 0.001f)
 			y = 0.001f;
-		// Automatic stiffness is limited to a stable maximum (20 %/deg). For
-		// higher torque limits the effective yield band widens so the plateau
-		// still starts at exactly tlim.
+		// Automatic stiffness is limited to AUTO_KP_MAX. Above ~4.5 %/deg the
+		// unloaded rotor's ~100 Hz mechanical resonance is essentially undamped
+		// (the old 8 %/deg cap produced a sustained +/-1 deg limit cycle on the
+		// bench unit). Higher torque limits widen the effective yield band so
+		// the plateau still starts at exactly tlim.
 		if (!useManualKp)
 		{
-			float yMin = tlim / 8.0f;
+			float yMin = tlim / AUTO_KP_MAX;
 			if (y < yMin)
 				y = yMin;
 		}
@@ -625,13 +631,11 @@ void TorqueController::slowLoop(void)
 		else
 		{
 			float ae = fabsf(err);
-			// Quiet hold: when the shaft is inside the hold band with only
-			// little velocity, remove drive and integrator entirely until the
-			// error leaves the exit band. This prevents standstill dither and
-			// wind-up vibration around the reference. Skip while a non-zero
-			// velocity reference is active.
 			float absVel = fabsf(posVelDegS);
 			bool velocityMoving = velocityMode && targetVelDegS != 0.0f;
+			// Quiet hold: when the shaft is inside the hold band with only
+			// little velocity, remove drive and integrator entirely until the
+			// error leaves the exit band.
 			if (!velocityMoving && !holdLatched && ae <= holdEnterDeg && absVel < holdEnterVelDegS)
 			{
 				holdLatched = true;
@@ -753,6 +757,11 @@ bool TorqueController::calibrateElectricalOffset(void)
 	if (amp > 255) amp = 255;
 	if (amp < -255) amp = -255;
 	calibrationFault = 0;
+	calR0 = -1;
+	calRp = -1;
+	calRn = -1;
+	calDp = 0;
+	calDn = 0;
 
 	// Read an averaged absolute angle; wrap-safe around the first sample.
 	auto readAngleAvg = [this]() -> int32_t
@@ -792,9 +801,27 @@ bool TorqueController::calibrateElectricalOffset(void)
 	delay(350);
 	int32_t rp = readAngleAvg();
 
+	// Move from +90 deg to -90 deg electrical the short way round (through 0
+	// and -180) in 45 deg steps. Jumping straight by 180 deg leaves the rotor
+	// equidistant between the backward and forward equilibria; on a free motor
+	// it often takes the forward branch (+3 full steps instead of -1), which
+	// physically walks the shaft forward and used to fail the sign test.
+	int32_t q = (int32_t)lroundf((float)amp * 0.70710678f);
+	parent->driver.setDirectCurrents((int16_t)q, (int16_t)q);
+	delay(120);
+	parent->driver.setDirectCurrents((int16_t)amp, 0);
+	delay(120);
+	parent->driver.setDirectCurrents((int16_t)q, (int16_t)(-q));
+	delay(120);
 	parent->driver.setDirectCurrents(0, (int16_t)(-amp));
 	delay(350);
 	int32_t rn = readAngleAvg();
+
+	calR0 = r0;
+	calRp = rp;
+	calRn = rn;
+	calDp = (r0 >= 0 && rp >= 0) ? wrapDelta15(rp - r0) : 0;
+	calDn = (r0 >= 0 && rn >= 0) ? wrapDelta15(rn - r0) : 0;
 
 	parent->driver.setDirectCurrents(0, 0);
 	delay(5);
@@ -806,23 +833,69 @@ bool TorqueController::calibrateElectricalOffset(void)
 		return false;
 	}
 
-	int32_t dp = wrapDelta15(rp - r0);
-	int32_t dn = wrapDelta15(rn - r0);
-	int32_t expected = 32768 / ((parent->fullSteps > 0) ? (int32_t)parent->fullSteps : 200);
+	int32_t dpRaw = wrapDelta15(rp - r0);
+	int32_t dnRaw = wrapDelta15(rn - r0);
+	int32_t fullSteps = (parent->fullSteps > 0) ? (int32_t)parent->fullSteps : 200;
+	if (fullSteps < 4)
+		fullSteps = 200;
+	int32_t expectedPolePeriods = fullSteps / 4;
+	if (expectedPolePeriods < 1)
+		expectedPolePeriods = 50;
+	// An electrical cycle spans four full steps. The -90 deg vector applied
+	// from the +90 deg equilibrium is 180 deg electrical away, so the rotor can
+	// reach the same electrical equilibrium two full steps backward OR two full
+	// steps forward (+3 full steps from the 0 equilibrium). The latter used to
+	// fail the sign test even though the commutation angle is identical modulo
+	// one electrical cycle. Unwrap each measured delta to the branch nearest
+	// either signed one-full-step equilibrium (+/- full step, depending on
+	// motor phase / encoder orientation). Do NOT force dn to the opposite sign:
+	// a reading that genuinely stayed on the same side must still fail fault 2.
+	int32_t elecPeriodCounts = 32768 / expectedPolePeriods;
+	int32_t fullStepCounts = 32768 / fullSteps;
+	if (elecPeriodCounts < 1)
+		elecPeriodCounts = 32768;
+	auto unwrapSymmetric = [elecPeriodCounts, fullStepCounts](int32_t d) -> int32_t
+	{
+		int32_t best = d;
+		int32_t bestErr = 0x7FFFFFFF;
+		for (int32_t targetSign = -1; targetSign <= 1; targetSign += 2)
+		{
+			int32_t target = targetSign * fullStepCounts;
+			int32_t k0 = (int32_t)lroundf((float)(target - d) / (float)elecPeriodCounts);
+			for (int32_t k = k0 - 1; k <= k0 + 1; k++)
+			{
+				int32_t cand = d + k * elecPeriodCounts;
+				int32_t e = abs(cand - target);
+				if (e < bestErr)
+				{
+					best = cand;
+					bestErr = e;
+				}
+			}
+		}
+		return best;
+	};
+	int32_t dp = unwrapSymmetric(dpRaw);
+	int32_t dn = unwrapSymmetric(dnRaw);
+	calDp = dp;
+	calDn = dn;
+	int32_t expected = 32768 / fullSteps;
 	int32_t minMove = expected / 5; // 0.2 full step minimum
 	if (minMove < 8)
 		minMove = 8;
 
-	// Opposite signs, both moving at least 20 % of a full step, and balanced
-	// magnitudes (0.35..2.8 ratio) reject a stuck or ambiguous rotor.
-	if ((dp > 0) == (dn > 0))
-	{
-		calibrationFault = 2; // rotor did not settle on opposite sides
-		return false;
-	}
+	// Check movement before the sign test so a stuck rotor reports "did not
+	// move enough" (3) instead of being mislabelled as a wrong-side result (2).
 	if (abs(dp) < minMove || abs(dn) < minMove)
 	{
 		calibrationFault = 3; // rotor did not move enough
+		return false;
+	}
+	// Opposite signs and balanced magnitudes (0.35..2.8 ratio) reject a stuck,
+	// one-sided or ambiguous rotor.
+	if ((dp > 0) == (dn > 0))
+	{
+		calibrationFault = 2; // rotor did not settle on opposite sides
 		return false;
 	}
 	int32_t magMax = (abs(dp) > abs(dn)) ? abs(dp) : abs(dn);
@@ -834,8 +907,11 @@ bool TorqueController::calibrateElectricalOffset(void)
 	}
 
 	// Estimate the true zero from the 0-vector reading and the midpoint of
-	// the two +/-90 readings to reduce friction/detent bias.
-	int32_t mid = rp + wrapDelta15(rn - rp) / 2;
+	// the two +/-90 readings (on their unwrapped branches) to reduce
+	// friction/detent bias.
+	int32_t rpAdj = r0 + dp;
+	int32_t rnAdj = r0 + dn;
+	int32_t mid = rpAdj + wrapDelta15(rnAdj - rpAdj) / 2;
 	mid %= 32768;
 	if (mid < 0)
 		mid += 32768;
@@ -845,9 +921,7 @@ bool TorqueController::calibrateElectricalOffset(void)
 	if (center < 0)
 		center += 32768;
 
-	polePeriods = (int32_t)parent->fullSteps / 4;
-	if (polePeriods < 1)
-		polePeriods = 50;
+	polePeriods = expectedPolePeriods;
 	// Quiet hold band scaled to the motor geometry: 0.18 full step enter,
 	// 0.27 full step exit (0.324/0.486 deg for a 200-step motor).
 	if (parent->fullSteps > 0)

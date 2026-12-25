@@ -11,10 +11,10 @@
  *   p<deg>   position reference (default 0)
  *   l<pct>   strict maximum counter-torque (default 100 % of rated)
  *   y<deg>   yield band in mechanical degrees (default 2.0; the effective
- *            band is max(configured, limit/8 %/deg) for loop stability)
+ *            band is max(configured, limit/4.5 %/deg) for loop stability)
  *   m<steps>,<torqueNm>,<currentA>  motor (default 200,0.42,1.7)
  *   g<1..5>  response preset (1 soft ... 5 stiff; default 3)
- *   k<kp>,<ki>  custom stiffness/integral (Kd off; advanced)
+ *   k<kp>,<ki>  custom stiffness/integral (sets Kd=0; advanced)
  *   z        zero position at the current shaft angle
  *   t0       release torque (free)
  *   s        status
@@ -52,7 +52,7 @@ static void help()
 {
 	Serial.println(F("Commands: p<deg> position | l<pct> max torque | y<deg> yield band | z zero | t0 free | s status | h help"));
 	Serial.println(F("          m<steps>,<torqueNm>,<currentA> motor | g<1..5> response (1 soft .. 5 stiff)"));
-	Serial.println(F("Advanced: k<kp>,<ki> custom gains (Kd off). Default: 200 steps, 0.42 N.m, 1.7 A, response 3, limit 100 %, yield 2 deg."));
+	Serial.println(F("Advanced: k<kp>,<ki> custom gains (sets Kd=0). Default: 200 steps, 0.42 N.m, 1.7 A, response 3, limit 100 %, yield 2 deg."));
 }
 
 

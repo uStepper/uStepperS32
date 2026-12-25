@@ -106,7 +106,7 @@ Writes are ignored in non-TORQUE modes. 32-bit floats use low word first
 | Torque Status | 66 | uint16 | bitfield | bit0 torque ready, bit1 outputs enabled, bit2 position mode, bit3 current saturated, bit4 overtemperature pre-warning, bits 8..15 torque fault bits. |
 | Torque Faults | 67 | uint16 | bitfield | Torque fault bits (`getTorqueFault`: bit1 encoder, bit2 driver short/overtemp, bit4 otpw warning, bit8 runaway). |
 | Loop Overruns | 68 | uint16 | count | Missed 5 kHz torque-loop ticks (`getLoopOverrunCount`, saturating). |
-| Calibration Fault | 69 | uint16 | code | Electrical calibration failure reason (`getElectricalCalibrationFault`, 0 = OK, 1 encoder read, 2 did not settle on opposite sides, 3 did not move enough, 4 asymmetric). Reported on a failed boot calibration too (torque status bit0 = 0). |
+| Calibration Fault | 69 | uint16 | code | Electrical calibration failure reason (`getElectricalCalibrationFault`, 0 = OK, 1 encoder read, 2 equilibria ended on the same side, 3 moved less than 0.2 full step, 4 asymmetric +/-90 degree response). Reported on a failed boot calibration too (torque status bit0 = 0). |
 
 ## Loop Modes, Operation Modes and Motion Commands
 

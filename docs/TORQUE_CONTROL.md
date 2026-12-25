@@ -64,18 +64,22 @@ outside |e| >  y_eff :  T = sign(e) * T_limit
 
 - `T_limit = min(compliance limit, global torque limit)` is a **strict cap**.
 - `Kp = T_limit / y_eff` (default). Automatic stiffness is capped at
-  `8 %/deg`; if the configured yield band would make it stiffer, the effective
-  band widens to `y_eff = T_limit / 8 %/deg`, so the plateau still starts at
+  `4.5 %/deg`; if the configured yield band would make it stiffer, the effective
+  band widens to `y_eff = T_limit / 4.5 %/deg`, so the plateau still starts at
   exactly `T_limit`. Manual `setPositionGains(kp, kd, ki)` uses
   `y_eff = T_limit / kp` (minimum 0.02 deg). Read the effective band with
   `getEffectiveYieldBandDeg()`; `getYieldBandDeg()` returns the configured value.
-- Velocity comes from an alpha-beta observer (0.2/0.02 at 5 kHz).
-- **Quiet hold band:** once `|error| <= enterDeg` **and** `|velocity|` is below
+  The cap was reduced from 8 %/deg after bench measurements: on the unloaded
+  S32 the ~100 Hz rotor resonance is essentially undamped there, and 8 %/deg
+  produced a sustained +/-1 deg limit cycle around the target.
+- Velocity comes from a low-noise alpha-beta observer (0.2/0.02 at 5 kHz).
+- Response presets 1..5 keep Kd = 0. Manual `setPositionGains()` overrides
+  Kp, Kd and Ki.
+- **Quiet hold band:** once `|error| <= enterDeg` and `|velocity|` is below
   the enter speed (`setHoldBandSpeed()`, default 5 deg/s enter / 10 deg/s exit),
   the drive and integrator are set to zero. They stay off until `|error| >
-  exitDeg` **or** `|velocity| > exit speed`. This avoids drive dither at
-  standstill without switching torque off while the shaft is moving through the
-  target.
+  exitDeg` or `|velocity| > exit speed`. Calibration sets the default band to
+  0.18 full step enter / 0.27 full step exit.
 - Integral is conditional: only outside the hold band, with `|velocity| < 5 deg/s`
   and with spring headroom; capped at 15 % rated torque and bled/frozen on the
   plateau. `setResponse(1..5)` selects Ki = 2/3.5/5/6.5/8 %/(deg*s).
@@ -114,8 +118,27 @@ outside |e| >  y_eff :  T = sign(e) * T_limit
   opposite sides with comparable magnitude, otherwise TORQUE mode refuses to
   start (`isTorqueReady()` false, `getTorqueFault() == 1`). The reason code is
   available from `getElectricalCalibrationFault()` (0 = OK, 1 encoder read,
-  2 sign test, 3 minimum move, 4 asymmetry). The alignment current is 40 % of
-  the motor rated current mapped through the real current scale.
+  2 equilibria on the same side, 3 moved less than 0.2 full step, 4 asymmetry).
+  The alignment current is 40 % of the motor rated current mapped through the
+  real current scale.
+  - The +90 to -90 transition is applied in 45 degree electrical steps through
+    +45, 0 and -45 (quasi-static ramp), because a direct 180 degree jump leaves
+    the rotor equidistant between the backward (-1 full step) and forward
+    (+3 full steps) equilibria; the forward branch physically walks the shaft
+    by one electrical cycle and used to trigger fault 2. As a fallback, each
+    measured delta is unwrapped modulo the electrical period to the branch
+    nearest either signed one-full-step equilibrium (+1 or -1 full step,
+    depending on motor phase / encoder orientation). Both `dp` and `dn` are
+    unwrapped the same way; a reading that stayed on the same side still fails
+    the sign test. The movement check runs before the sign check so a stuck
+    rotor reports fault 3 rather than being mislabelled as fault 2.
+  - Positive torque is scaled by `electroSign` so it always increases the
+    encoder angle; without that a board calibrated with `electroSign = -1`
+    would drive its position loop with positive feedback.
+  - Raw readings and the unwrapped deltas used by the check are available on
+    the torque controller: `getCalibrationR0()`, `getCalibrationRp()`,
+    `getCalibrationRn()`, `getCalibrationDp()`, `getCalibrationDn()` (15-bit
+    encoder counts).
 - **Encoder linearization** (`calibrateEncoder()`): NORMAL/DROPIN modes only
   (refused in TORQUE). Runs a bidirectional constant-speed sweep over two
   revolutions per direction, bins the raw encoder error over 512 bins **indexed

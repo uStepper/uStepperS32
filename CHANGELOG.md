@@ -4,11 +4,19 @@ All notable changes to the uStepper S32 library, from the project README.
 
 ## Unreleased
 
+### Modbus, GUI and homing
+
 - Modbus profile 2 adds non-blocking StallGuard homing in registers 80-87 with the `CAP_HOMING` capability bit: velocity, direction, threshold, timeout, command, state and result
 - Stop (register 23) now applies the selected Brake mode (Freewheel, Cool brake, Hard brake or Compliant stop); Cool brake and Hard brake are step-driver modes and are unavailable in Compliant and Direct torque
 - Hard brake defaults to the configured Run current and follows Run current changes; `setBrakeMode()` default brake current now tracks Run current
 - Canonical mode names are used consistently in examples and documentation: Loop mode (Open loop, Closed loop, Compliant, Direct torque), Motion mode (Absolute Angle, Speed, Relative Angle), Brake mode (Freewheel, Cool brake, Hard brake, Compliant stop)
 - Modbus slave examples compile and home over the new register block; see `docs/ModbusUtilitiesDocumentation.md`
+
+### Compliant position and calibration
+
+- Fixed TORQUE electrical-angle calibration: +90 to -90 electrical now ramps in 45 degree steps instead of a 180 degree jump, deltas are unwrapped modulo the electrical period for either motor phase/encoder orientation, and the movement check runs before the sign test (stuck rotor reports fault 3, not fault 2); added calibration diagnostic getters
+- Fixed torque direction for boards calibrated with `electroSign = -1`: positive torque now always increases the encoder angle, preventing positive feedback in position mode
+- Reduced the automatic position stiffness cap from 8 to 4.5 %/deg so the effective yield band widens instead of exciting the undamped rotor resonance; automatic Kd remains 0
 
 ## Version 1.5.0
 
